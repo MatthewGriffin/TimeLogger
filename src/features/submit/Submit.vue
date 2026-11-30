@@ -600,6 +600,9 @@ const applyRange = async () => {
   }
   rangeError.value = ''
   try {
+    // Synced meetings get their keyword ticket from this call. It runs first, so
+    // a meeting imported by another page isn't listed here as having no ticket.
+    await entriesStore.loadUnticketedMeetings(resolved.start, resolved.end)
     await entriesStore.loadEntriesRange(resolved.start, resolved.end)
     await loadReconciliation()
     // Anything no longer in view must not stay selected, or a hidden entry

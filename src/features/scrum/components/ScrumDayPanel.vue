@@ -10,7 +10,7 @@
     </div>
 
     <div v-else class="day-entries">
-      <ScrumEntryRow v-for="entry in day.entries" :key="entry.id" :entry="entry" />
+      <ScrumEntryRow v-for="entry in entries" :key="entry.id" :entry="entry" />
       <div class="day-total">Total {{ formattedTotal }}</div>
     </div>
 
@@ -41,8 +41,11 @@ import { computed } from 'vue'
 import JiraTicketLink from '@/features/scrum/components/JiraTicketLink.vue'
 import ScrumEntryRow from '@/features/scrum/components/ScrumEntryRow.vue'
 import type { ScrumDay } from '@/features/scrum/models/scrum'
+import { mergeByTicket } from '@/features/scrum/utils/mergeByTicket'
 
 const props = defineProps<{ day: ScrumDay; label: string }>()
+
+const entries = computed(() => mergeByTicket(props.day.entries))
 
 const generalNotes = computed(() => props.day.notes.filter(note => !note.ticketId))
 const ticketNotes = computed(() => props.day.notes.filter(note => Boolean(note.ticketId)))
