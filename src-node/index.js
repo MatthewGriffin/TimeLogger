@@ -22,6 +22,7 @@ import * as Scrum from './tools/scrum.js';
 import * as ScrumPlan from './tools/scrum-plan.js';
 import * as SprintPlan from './tools/sprint-plan.js';
 import * as SupportTickets from './tools/support-tickets.js';
+import * as SbomTickets from './tools/sbom-tickets.js';
 import * as Setup from './tools/setup.js';
 import * as AiModel from './tools/ai-model.js';
 import * as Reminders from './tools/reminders.js';
@@ -51,6 +52,7 @@ export const tools = [
   ...ScrumPlan.tools,
   ...SprintPlan.tools,
   ...SupportTickets.tools,
+  ...SbomTickets.tools,
   
   // OneNote
   ...OneNote.tools,

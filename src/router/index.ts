@@ -61,6 +61,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: 'Support Tickets' }
   },
   {
+    path: '/sbom-tickets',
+    name: 'SbomTickets',
+    component: () => import('@/features/sbom-tickets/SbomTickets.vue'),
+    meta: { title: 'SBOM Tickets' }
+  },
+  {
     path: '/pull-requests',
     name: 'PullRequests',
     component: () => import('@/features/pull-requests/PullRequests.vue'),
