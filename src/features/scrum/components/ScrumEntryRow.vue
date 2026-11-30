@@ -54,9 +54,8 @@ const formattedDuration = computed(() => {
 }
 
 .entry-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .entry-duration {

@@ -71,7 +71,7 @@ const router = useRouter()
 const uiStore = useUiStore()
 const { stage, info, openDialog } = useUpdater()
 const sidebarOpen = computed(() => uiStore.sidebarOpen)
-const unreadCount = computed(() => uiStore.unreadNotifications.length)
+const unreadCount = computed(() => uiStore.unreadNotifications.filter(n => !n.seen).length)
 // Stays up during a background recheck. A rollback is only ever offered in its dialog.
 const offer = computed(() =>
   (stage.value === 'available' || stage.value === 'checking') && info.value?.kind !== 'rollback' ? info.value : null

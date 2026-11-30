@@ -4,6 +4,13 @@ What's new in each version, written for the people using the app. These notes
 appear in the update popup and on the GitHub release, so keep them in plain
 language. A version with nothing to notice can say "No visible changes."
 
+## 0.9.5-beta.16
+
+- Daily Scrum: a ticket that appears more than once in a day now shows as a single line, with its time added up and each different task name listed. This applies to yesterday's work and today's meetings.
+- Notifications: opening the page now clears the number on the sidebar. The notifications stay listed until you open, complete or clear them.
+- Notifications: there's now space between the count and the Clear all button.
+- Meetings such as the Daily Scrum now get their ticket automatically when Daily Scrum or Submit Time imports or lists them. Before, Submit Time showed them as having no ticket until you had opened Daily Entries or Calendar.
+
 ## 0.9.5-beta.15
 
 - Scroll bars across the app are now slim, rounded and dark to match the rest of it, instead of the default Windows bar. They brighten when you hover over them and turn the accent colour while you drag.
