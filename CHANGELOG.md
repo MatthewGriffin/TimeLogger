@@ -4,6 +4,11 @@ What's new in each version, written for the people using the app. These notes
 appear in the update popup and on the GitHub release, so keep them in plain
 language. A version with nothing to notice can say "No visible changes."
 
+## 0.9.6-beta.1
+
+- New SBOM Tickets page. It lists the open vulnerability tickets for EPR and EPR Microservices, with All, EPR and EPR Microservices views and a Show just mine switch that is on by default. Each ticket shows the reporter, assignee, priority, product, module and status, and opens in Jira.
+- SBOM Tickets: each product has its own box for a Jira filter number or link, and clearing it goes back to the default. Keep the whole link if it contains a search of its own (the part after jql=). The list refreshes every five minutes.
+
 ## 0.9.5
 
 - TimeLogger is now called Workbench in the app: the window title, sidebar, About page, update messages and notifications. The installer, Start menu entry, data folder and update feed keep the old name for now, so updating and your saved data are not affected.

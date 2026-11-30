@@ -67,7 +67,7 @@ export function statusGroup(status) {
 let fieldCache = null;
 
 /** The ids of the Support Rank and Product and Module fields, found by name. */
-async function supportFields(credentials) {
+export async function supportFields(credentials) {
   const key = credentials.baseUrl;
   if (fieldCache?.key === key && Date.now() - fieldCache.at < FIELD_CACHE_MS) return fieldCache.value;
   let value = { ...FALLBACK_FIELDS };
@@ -91,21 +91,22 @@ function optionParts(raw) {
   return { value: String(raw.value || raw.name || ''), child: String(raw.child?.value || raw.child?.name || '') };
 }
 
-async function searchFilter(credentials, filterId, fieldIds) {
-  const fields = ['summary', 'status', 'reporter', 'assignee', 'priority', 'updated', fieldIds.supportRank, fieldIds.productModule].join(',');
+/** Every ticket a query matches, up to the cap, saying whether there were more. */
+export async function searchTickets(credentials, jql, fieldIds) {
+  const fields = ['summary', 'status', 'reporter', 'assignee', 'priority', 'created', 'updated', fieldIds.supportRank, fieldIds.productModule].join(',');
   const issues = [];
   let token = '';
   do {
-    const url = `${credentials.baseUrl}/rest/api/3/search/jql?jql=${encodeURIComponent(`filter = ${filterId}`)}` +
+    const url = `${credentials.baseUrl}/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}` +
       `&maxResults=100&fields=${encodeURIComponent(fields)}${token ? `&nextPageToken=${encodeURIComponent(token)}` : ''}`;
     const response = await makeHttpRequest(url, { method: 'GET', headers: jiraHeaders(credentials) });
     issues.push(...(response.data?.issues || []));
     token = response.data?.isLast === false ? String(response.data?.nextPageToken || '') : '';
   } while (token && issues.length < MAX_TICKETS);
-  return issues.slice(0, MAX_TICKETS);
+  return { issues: issues.slice(0, MAX_TICKETS), truncated: Boolean(token) || issues.length > MAX_TICKETS };
 }
 
-function shapeTicket(issue, fieldIds, credentials, myAccountId) {
+export function shapeTicket(issue, fieldIds, credentials, myAccountId) {
   const fields = issue.fields || {};
   const { value: product, child: module } = optionParts(fields[fieldIds.productModule]);
   const rawRank = fields[fieldIds.supportRank];
@@ -151,7 +152,7 @@ export const tools = [
         }
         const fieldIds = await supportFields(credentials);
         const account = await getCurrentAccount(credentials).catch(() => null);
-        const issues = await searchFilter(credentials, filterId, fieldIds);
+        const { issues } = await searchTickets(credentials, `filter = ${filterId}`, fieldIds);
         const tickets = issues.map(issue => shapeTicket(issue, fieldIds, credentials, account?.accountId));
         const value = { tickets, fetchedAt: new Date().toISOString() };
         listCache = { key, at: Date.now(), value };

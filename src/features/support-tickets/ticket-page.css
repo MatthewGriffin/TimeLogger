@@ -1,0 +1,19 @@
+/* Shared by the pages that list Jira tickets: Support Tickets and SBOM Tickets. */
+.ticket-page { position: relative; }
+.page-sub { margin: .35rem 0 0; color: var(--color-text-muted); }
+.header-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.ticket-body { display: flex; flex-direction: column; gap: var(--space-lg); }
+.btn { padding: .55rem 1rem; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-control); color: var(--color-text); cursor: pointer; }
+.btn:disabled { opacity: .55; cursor: default; }
+.notice { margin: 0; padding: .85rem 1rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); overflow-wrap: anywhere; }
+.notice.error { color: var(--color-danger); border-color: var(--color-danger); }
+.card { padding: 1rem 1.25rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-raised); }
+.muted { color: var(--color-text-muted); }
+.controls { display: flex; flex-wrap: wrap; align-items: end; gap: 1rem 1.5rem; }
+.mine { flex-direction: row; align-items: center; gap: .5rem; color: var(--color-text); }
+.count { font-size: .9rem; align-self: center; }
+.filter { flex: 1 1 20rem; }
+label { display: flex; flex-direction: column; gap: .35rem; color: var(--color-text-muted); font-size: .9rem; }
+input[type="text"] { padding: .55rem .7rem; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); font: inherit; min-width: 0; box-sizing: border-box; width: 100%; }
+.empty { padding: 1.5rem; text-align: center; border: 1px dashed var(--color-border); border-radius: var(--radius-md); color: var(--color-text-muted); margin: 0; }
+.tickets { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 30rem), 1fr)); gap: .6rem; align-items: start; }

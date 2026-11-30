@@ -34,7 +34,7 @@ const readMineOnly = () => {
   try { return localStorage.getItem(MINE_KEY) !== 'false' } catch { return true }
 }
 
-function toTicket(raw: unknown): SupportTicket {
+export function toTicket(raw: unknown): SupportTicket {
   const row = asRecord(raw)
   const group = asString(row.statusGroup) as StatusGroup
   const rank = row.supportRank === null || row.supportRank === undefined ? NaN : Number(row.supportRank)

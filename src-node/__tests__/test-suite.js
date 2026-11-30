@@ -30,6 +30,7 @@ import { fetchAllTempoPages } from '../tools/jira-tempo-worklogs.js';
 import { localDateKey } from '../utils/dates.js';
 import { summarisePlan } from '../tools/sprint-plan.js';
 import { parseFilterId, statusGroup } from '../tools/support-tickets.js';
+import { parseSbomSource } from '../tools/sbom-tickets.js';
 import { ticketSupportKind, resolveActivityType } from '../tools/jira-tempo-activity.js';
 import { sprintTimeline, localSupportMinutes, expectedPoints } from '../tools/sprint-progress.js';
 import { makeHttpRequest, httpClient } from '../api/http-client.js';
@@ -3577,6 +3578,55 @@ async function runTests() {
     } finally {
       if (saved) db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('support_tickets_settings', ?)").run(saved.value);
       else db.prepare("DELETE FROM settings WHERE key = 'support_tickets_settings'").run();
+    }
+  });
+
+  await testAsync('SBOM tickets run each link\'s own query, merge the products and can be pointed at another filter', async () => {
+    const saved = db.prepare("SELECT value FROM settings WHERE key = 'sbom_tickets_settings'").get();
+    db.prepare("DELETE FROM settings WHERE key = 'sbom_tickets_settings'").run();
+    const issue = (key, assignee, created) => ({ key, fields: {
+      summary: `${key} summary`, status: { name: 'Urgent Backlog' }, priority: { name: 'Urgent' }, created,
+      assignee: assignee ? { displayName: assignee, accountId: assignee === 'Me' ? 'acct-1' : 'acct-2' } : null
+    } });
+    const route = url => {
+      if (url.pathname.endsWith('/myself')) return { accountId: 'acct-1', displayName: 'Me' };
+      if (url.pathname.endsWith('/search/jql')) {
+        const jql = url.searchParams.get('jql');
+        if (jql.includes('"EPR Microservices"')) return { issues: [issue('ZZSBOM-2', 'Me', '2026-01-01T00:00:00.000+0000'), issue('ZZSBOM-3', null, '2026-03-01T00:00:00.000+0000')], isLast: true };
+        return { issues: [issue('ZZSBOM-1', 'Other Dev', '2026-02-01T00:00:00.000+0000'), issue('ZZSBOM-3', null, '2026-03-01T00:00:00.000+0000')], isLast: true };
+      }
+      return {};
+    };
+    try {
+      await withJira(route, async urls => {
+        const link = 'https://example.atlassian.net/issues/?filter=81465&jql=labels%20%3D%20Vulnerability%20order%20by%20created%20asc';
+        assert.strictEqual(parseSbomSource(link).jql, 'labels = Vulnerability order by created asc', 'The query in a link beats its filter number');
+        assert.strictEqual(parseSbomSource('https://example.atlassian.net/issues/?filter=12').jql, 'filter = 12');
+        assert.strictEqual(parseSbomSource('12').jql, 'filter = 12');
+        assert.strictEqual(parseSbomSource('not a filter'), null);
+
+        const result = await executeTool('sbom_tickets_list', { refresh: true });
+        assert.strictEqual(result.success, true);
+        assert.deepStrictEqual(result.tickets.map(ticket => ticket.key), ['ZZSBOM-2', 'ZZSBOM-1', 'ZZSBOM-3'], 'Oldest first, each ticket once');
+        assert.deepStrictEqual(result.tickets.map(ticket => ticket.views), [['eprMicroservices'], ['epr'], ['epr', 'eprMicroservices']]);
+        assert.deepStrictEqual(result.tickets.map(ticket => ticket.isMine), [true, false, false]);
+        assert.ok(urls.some(url => decodeURIComponent(url).includes('"Product and Module" = EPR order by')), 'EPR searches with its default query');
+        assert.ok(result.views.every(view => view.link.startsWith('https://example.atlassian.net/issues/?filter=81465&jql=')));
+        assert.deepStrictEqual(result.problems, []);
+
+        const changed = await executeTool('sbom_tickets_settings', { view: 'epr', filter: '555' });
+        assert.deepStrictEqual([changed.views[0].value, changed.views[0].link], ['555', 'https://example.atlassian.net/issues/?filter=555']);
+        await executeTool('sbom_tickets_list', { refresh: true });
+        assert.ok(urls.some(url => url.includes('filter = 555')), 'The saved filter is the one searched');
+
+        assert.strictEqual((await executeTool('sbom_tickets_settings', { view: 'epr', filter: 'not a filter' })).success, false);
+        assert.strictEqual((await executeTool('sbom_tickets_settings', { view: 'other', filter: '1' })).success, false);
+        const reset = await executeTool('sbom_tickets_settings', { view: 'epr', filter: '' });
+        assert.ok(reset.views[0].value.includes('filter=81465&jql='), 'Clearing it returns to the default link');
+      });
+    } finally {
+      if (saved) db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('sbom_tickets_settings', ?)").run(saved.value);
+      else db.prepare("DELETE FROM settings WHERE key = 'sbom_tickets_settings'").run();
     }
   });
 
