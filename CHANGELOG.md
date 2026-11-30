@@ -4,6 +4,21 @@ What's new in each version, written for the people using the app. These notes
 appear in the update popup and on the GitHub release, so keep them in plain
 language. A version with nothing to notice can say "No visible changes."
 
+## 0.9.5
+
+- TimeLogger is now called Workbench in the app: the window title, sidebar, About page, update messages and notifications. The installer, Start menu entry, data folder and update feed keep the old name for now, so updating and your saved data are not affected.
+- New Support Tickets page. It lists the tickets in your Jira support filter with the reporter, assignee, support rank, product, module and current status, with a Show just mine switch that is on by default. Paste a filter number or link to change the filter. The list refreshes every five minutes.
+- Wider screens: pages use more of the window, with Sprint Planning, Notes, the Dashboard and pull request and support ticket cards flowing into columns. Submit Time keeps a readable width, and the Dashboard stops widening at about 2200 pixels.
+- Sprint Planning: a ticket that is in progress or in the pull request column has an Open PR button when GitHub is connected and a pull request names it. The status text beside Notes on each ticket is gone, since the column already says it.
+- Sprint Planning and the Dashboard: the story points expected by now allow for support, so a sprint with a lot of support no longer shows as behind just because of it.
+- Jira ticket lookups now share one list that scrolls when it is long. Time tickets are behind a Show time tickets tick box, tickets that are past development are hidden unless you search by key, and Daily Entries leaves out tickets that already have an entry today.
+- Daily Scrum: a ticket that appears more than once in a day shows as a single line, with its time added up and each different task name listed.
+- Meetings such as the Daily Scrum now get their ticket automatically on Daily Scrum and Submit Time, not only after you open Daily Entries or Calendar.
+- Notifications: opening the page clears the number on the sidebar and keeps the notifications listed. The count is also spaced from the Clear all button.
+- Notes: a new button on each note asks the AI to look at its category again. Creating and deleting categories, and moving a conflicting entry on Daily Entries, now use proper dialogs in the app.
+- Daily Entries: long task names wrap onto two lines. Calendar: event names in the month view are no longer cut off after twelve characters.
+- Scroll bars are now slim and dark to match the rest of the app.
+
 ## 0.9.5-beta.16
 
 - Daily Scrum: a ticket that appears more than once in a day now shows as a single line, with its time added up and each different task name listed. This applies to yesterday's work and today's meetings.
