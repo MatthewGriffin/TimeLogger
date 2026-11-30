@@ -12,8 +12,9 @@
  */
 import { db } from '../index.js';
 import { localDateKey } from '../utils/dates.js';
-import { sprintTimeline, workdayHours, supportSpent, clearSupportCache } from './sprint-progress.js';
+import { sprintTimeline, workdayHours, supportSpent, clearSupportCache, expectedPoints } from './sprint-progress.js';
 import { makeHttpRequest } from '../api/http-client.js';
+import { getPullRequestsForTickets } from './github-prs.js';
 import {
   resolveJiraCredentials,
   jiraHeaders,
@@ -480,8 +481,6 @@ export const tools = [
         const workday = workdayHours();
         const timeline = sprintTimeline(state.startedAt, state.endsOn, new Date(), workday);
         const summary = current.summary;
-        // Expected by now: the share of the sprint's working days gone, of what was planned.
-        const expected = Math.round(summary.planned * timeline.fraction * 10) / 10;
         let support = { points: state.supportPoints };
         if (state.supportPoints != null) {
           const today = localDateKey();
@@ -490,6 +489,14 @@ export const tools = [
           const budgetMins = Math.round(state.supportPoints * workday.minutes);
           support = { points: state.supportPoints, ...spent, budgetMins, remainingMins: budgetMins - spent.spentMins };
         }
+        // Expected by now: what was planned, less the time support has taken or still has to take.
+        const expected = Math.round(expectedPoints({
+          planned: summary.planned,
+          timeline,
+          supportPoints: state.supportPoints,
+          supportSpentMins: support.spentMins || 0,
+          workdayMinutes: workday.minutes
+        }) * 10) / 10;
         return {
           success: true,
           active: true,
@@ -499,6 +506,30 @@ export const tools = [
           support
         };
       } catch (error) { return fail('work out the sprint progress', error); }
+    }
+  },
+  {
+    name: 'sprint_plan_pull_requests',
+    description: 'The pull request behind each ticket in the sprint, where GitHub is connected and one names the ticket: an open one if there is one, otherwise the most recently updated',
+    parameters: { type: 'object', properties: {}, required: [] },
+    handler: async () => {
+      try {
+        const keys = db.prepare('SELECT ticket_id FROM sprint_plan_tickets').all().map(row => row.ticket_id);
+        if (!keys.length) return { success: true, pullRequests: {} };
+        const found = await getPullRequestsForTickets(keys);
+        const isOpen = pr => pr.state === 'open' || pr.state === 'draft';
+        const pullRequests = {};
+        for (const key of keys) {
+          const matching = found.filter(pr => pr.ticketKeys.some(candidate => candidate.toUpperCase() === key.toUpperCase()) && pr.url);
+          matching.sort((a, b) => (Number(isOpen(b)) - Number(isOpen(a))) || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+          const best = matching[0];
+          if (best) pullRequests[key] = { url: best.url, number: best.number, repository: best.repository, state: best.state, title: best.title };
+        }
+        return { success: true, pullRequests };
+      } catch {
+        // GitHub is optional: without it there is simply no link to offer.
+        return { success: true, pullRequests: {} };
+      }
     }
   },
   {

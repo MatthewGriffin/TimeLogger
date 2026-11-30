@@ -29,8 +29,9 @@ import { GraphClient, hasStoredGraphToken } from '../api/graph-client.js';
 import { fetchAllTempoPages } from '../tools/jira-tempo-worklogs.js';
 import { localDateKey } from '../utils/dates.js';
 import { summarisePlan } from '../tools/sprint-plan.js';
+import { parseFilterId, statusGroup } from '../tools/support-tickets.js';
 import { ticketSupportKind, resolveActivityType } from '../tools/jira-tempo-activity.js';
-import { sprintTimeline, localSupportMinutes } from '../tools/sprint-progress.js';
+import { sprintTimeline, localSupportMinutes, expectedPoints } from '../tools/sprint-progress.js';
 import { makeHttpRequest, httpClient } from '../api/http-client.js';
 import { buildPiTicketMigration } from '../tools/sprint.js';
 import { branchVersionProblem, compareVersions, isBetaVersion, isValidVersion } from '../../scripts/version-rules.mjs';
@@ -2695,7 +2696,7 @@ async function runTests() {
     db.prepare('DELETE FROM daily_summary WHERE date = ?').run(TEST_DATE);
   });
 
-  await testAsync('import rejects anything that is not a TimeLogger backup', async () => {
+  await testAsync('import rejects anything that is not a Workbench backup', async () => {
     assert.strictEqual((await executeTool('import_data', { content: 'not json' })).success, false);
     assert.strictEqual((await executeTool('import_data', { content: '{"format":"other"}' })).success, false);
     assert.strictEqual((await executeTool('import_data', { content: '' })).success, false);
@@ -3527,6 +3528,85 @@ async function runTests() {
     assert.strictEqual(await typeOf('Code review of the fix', defect), 'Code Review', 'A review stays a review');
     assert.strictEqual(await typeOf('Team catch-up', defect), 'Meeting', 'A meeting stays a meeting');
     assert.strictEqual(await typeOf('Anything', defect, { fromCalendar: true }), 'Meeting');
+  });
+
+  await testAsync('support tickets list the filter with rank, product, module and status, and can show just mine', async () => {
+    const saved = db.prepare("SELECT value FROM settings WHERE key = 'support_tickets_settings'").get();
+    const issue = (key, status, assignee, rank, module) => ({ key, fields: {
+      summary: `${key} summary`, status: { name: status }, reporter: { displayName: 'Reporter One' },
+      assignee: assignee ? { displayName: assignee, accountId: assignee === 'Me' ? 'acct-1' : 'acct-2' } : null,
+      customfield_13287: rank, customfield_10241: { value: 'EPR', child: { value: module } }, priority: { name: 'Urgent' }, updated: '2026-11-20T10:00:00.000+0000'
+    } });
+    const issues = [issue('ZZSUP-1', 'Under Investigation', 'Me', 33000, 'Waiting List'), issue('ZZSUP-2', 'Code Change Required', 'Other Dev', 20000, 'Inpatients'), issue('ZZSUP-3', 'Waiting for customer', null, null, 'DocMan')];
+    const route = url => {
+      if (url.pathname.endsWith('/myself')) return { accountId: 'acct-1', displayName: 'Me' };
+      if (url.pathname.endsWith('/field')) return [{ id: 'customfield_13287', name: 'Support Rank' }, { id: 'customfield_10241', name: 'Product and Module' }];
+      if (url.pathname.endsWith('/search/jql')) return { issues, isLast: true };
+      return {};
+    };
+    try {
+      await withJira(route, async urls => {
+        assert.strictEqual(parseFilterId('https://systemc.atlassian.net/issues/?filter=80556'), '80556');
+        assert.strictEqual(parseFilterId(' 123 '), '123');
+        assert.strictEqual(parseFilterId('https://example.com/nothing'), '');
+        assert.strictEqual(statusGroup('Waiting for customer'), 'customer');
+        assert.strictEqual(statusGroup('Code Change Required'), 'dev');
+        assert.strictEqual(statusGroup('On Hold'), 'blocked');
+        assert.strictEqual(statusGroup('Under Investigation'), 'investigating');
+        assert.strictEqual(statusGroup('Something else'), 'other');
+
+        await executeTool('support_tickets_settings', { filter: 'https://example.atlassian.net/issues/?filter=555' });
+        const result = await executeTool('support_tickets_list', { refresh: true });
+        assert.strictEqual(result.success, true);
+        assert.ok(urls.some(url => url.includes('filter = 555')), 'The saved filter is the one searched');
+        assert.deepStrictEqual(result.tickets.map(ticket => ticket.key), ['ZZSUP-1', 'ZZSUP-2', 'ZZSUP-3']);
+        const [mine, other, unassigned] = result.tickets;
+        assert.strictEqual(mine.isMine, true);
+        assert.strictEqual(other.isMine, false);
+        assert.strictEqual(unassigned.assignee, '');
+        assert.deepStrictEqual([mine.supportRank, mine.product, mine.module, mine.reporter], [33000, 'EPR', 'Waiting List', 'Reporter One']);
+        assert.strictEqual(unassigned.supportRank, null);
+        assert.strictEqual(other.statusGroup, 'dev');
+        assert.strictEqual(mine.url, 'https://example.atlassian.net/browse/ZZSUP-1');
+        assert.strictEqual(result.settings.filterLink, 'https://example.atlassian.net/issues/?filter=555');
+
+        assert.strictEqual((await executeTool('support_tickets_settings', { filter: 'not a filter' })).success, false);
+        const reset = await executeTool('support_tickets_settings', { filter: '' });
+        assert.strictEqual(reset.settings.filterId, '80556', 'Clearing it returns to the default filter');
+      });
+    } finally {
+      if (saved) db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('support_tickets_settings', ?)").run(saved.value);
+      else db.prepare("DELETE FROM settings WHERE key = 'support_tickets_settings'").run();
+    }
+  });
+
+  await testAsync('sprint tickets link to their pull request only where GitHub can name one', async () => {
+    const savedGitHub = db.prepare("SELECT value FROM settings WHERE key = 'github_config'").get();
+    try {
+      db.prepare("DELETE FROM settings WHERE key = 'github_config'").run();
+      await withJira(jira([jiraIssue('ZZPLAN-1', 2)]), async () => {
+        assert.deepStrictEqual((await executeTool('sprint_plan_pull_requests', {})).pullRequests, {}, 'No tickets, nothing to link');
+        await executeTool('sprint_plan_add', { ticket_id: 'ZZPLAN-1' });
+        const result = await executeTool('sprint_plan_pull_requests', {});
+        assert.strictEqual(result.success, true, 'GitHub being unavailable is not an error');
+        assert.deepStrictEqual(result.pullRequests, {});
+      });
+    } finally {
+      if (savedGitHub) db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('github_config', ?)").run(savedGitHub.value);
+    }
+  });
+
+  test('expected points allow for the time support takes', () => {
+    const timeline = { workingDays: 10, elapsedDays: 5, fraction: 0.5 };
+    const day = 450;
+    const expected = options => Math.round(expectedPoints({ planned: 8, timeline, workdayMinutes: day, ...options }) * 100) / 100;
+    assert.strictEqual(expected({}), 4, 'With no support points it follows the days gone');
+    assert.strictEqual(expected({ supportPoints: 2, supportSpentMins: 0 }), 5, 'With no support yet, every day gone was development, out of the eight left for it');
+    assert.strictEqual(expected({ supportPoints: 2, supportSpentMins: day }), 4, 'A day of support gone is a day less of development');
+    assert.strictEqual(expected({ supportPoints: 2, supportSpentMins: 3 * day }), 2.29, 'Support over the points kept takes more of the days, and the rest is spread over fewer');
+    assert.strictEqual(expected({ supportPoints: 10, supportSpentMins: 0 }), 8, 'No days left for development means all of it is due');
+    assert.strictEqual(expected({ supportPoints: 2, supportSpentMins: 9 * day }) >= 0, true, 'Never below nothing');
+    assert.strictEqual(expectedPoints({ planned: 0, timeline, supportPoints: 2 }), 0);
   });
 
   test('the sprint timeline counts working days, ends two weeks after the start unless told otherwise, and moves through the day', () => {

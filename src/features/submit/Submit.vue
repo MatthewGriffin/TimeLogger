@@ -600,6 +600,9 @@ const applyRange = async () => {
   }
   rangeError.value = ''
   try {
+    // Synced meetings get their keyword ticket from this call. It runs first, so
+    // a meeting imported by another page isn't listed here as having no ticket.
+    await entriesStore.loadUnticketedMeetings(resolved.start, resolved.end)
     await entriesStore.loadEntriesRange(resolved.start, resolved.end)
     await loadReconciliation()
     // Anything no longer in view must not stay selected, or a hidden entry
@@ -1740,7 +1743,8 @@ const reconcileDuration = async (row: ReconciledRow) => {
   grid-template-columns: minmax(0, 1fr);
   gap: 2rem;
   padding: var(--page-block) var(--page-gutter);
-  max-width: var(--page-max-wide);
+  /* One column of forms and tables, which read badly stretched across a wide window. */
+  max-width: 1600px;
   margin: 0 auto;
   width: 100%;
 }
@@ -2149,21 +2153,6 @@ const reconcileDuration = async (row: ReconciledRow) => {
   max-height: min(28rem, 60vh);
   overflow-y: auto;
   padding-right: 0.5rem;
-  scrollbar-width: thin;
-  scrollbar-color: var(--color-border-strong) transparent;
-}
-
-.history-list::-webkit-scrollbar {
-  width: 6px;
-}
-
-.history-list::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.history-list::-webkit-scrollbar-thumb {
-  background: var(--color-border-strong);
-  border-radius: 3px;
 }
 
 .history-item {
@@ -2273,24 +2262,6 @@ const reconcileDuration = async (row: ReconciledRow) => {
   font-weight: 700;
   color: var(--color-accent);
   font-family: 'Space Mono', monospace;
-}
-
-/* Scrollbar */
-.table-body::-webkit-scrollbar {
-  width: 6px;
-}
-
-.table-body::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.table-body::-webkit-scrollbar-thumb {
-  background: var(--color-border-strong);
-  border-radius: 3px;
-}
-
-.table-body::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.4);
 }
 
 /* Responsive */

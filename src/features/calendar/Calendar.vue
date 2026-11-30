@@ -49,7 +49,7 @@
                 :class="['event-badge', `priority-${event.priority || 'normal'}`]"
                 :title="event.title"
               >
-                {{ event.title.substring(0, 12) }}
+                {{ event.title }}
               </div>
               <div v-if="day.events.length > 2" class="event-more">
                 +{{ day.events.length - 2 }}
@@ -567,7 +567,7 @@ onMounted(async () => {
   grid-template-columns: 1fr 300px;
   gap: 2rem;
   padding: 2rem 3rem;
-  max-width: 1600px;
+  max-width: var(--page-max-wide);
   margin: 0 auto;
   width: 100%;
 }
@@ -671,9 +671,12 @@ onMounted(async () => {
   border-radius: 0.25rem;
   font-size: 0.75rem;
   color: var(--color-accent);
-  white-space: nowrap;
+  /* The whole name, wrapping onto a second line; only a longer one is cut (the full name is in the tooltip). */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   cursor: pointer;
   transition: all 0.3s ease;
 }
@@ -847,24 +850,6 @@ onMounted(async () => {
   width: 100%;
   padding: 0.75rem;
   margin-top: 1rem;
-}
-
-/* Scrollbar */
-.calendar-sidebar::-webkit-scrollbar {
-  width: 6px;
-}
-
-.calendar-sidebar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.calendar-sidebar::-webkit-scrollbar-thumb {
-  background: var(--color-border-strong);
-  border-radius: 3px;
-}
-
-.calendar-sidebar::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.4);
 }
 
 /* Responsive */

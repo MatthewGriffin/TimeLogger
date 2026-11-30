@@ -41,6 +41,12 @@ export const useUiStore = defineStore('ui', () => {
     }
   }
 
+  const markNotificationsSeen = () => {
+    if (unreadNotifications.value.every(n => n.seen)) return
+    unreadNotifications.value = unreadNotifications.value.map(n => ({ ...n, seen: true }))
+    persistUnreadNotifications()
+  }
+
   const setCurrentPage = (page: string) => {
     currentPage.value = page
   }
@@ -144,6 +150,7 @@ export const useUiStore = defineStore('ui', () => {
     addNotification,
     removeNotification,
     completeNotification,
+    markNotificationsSeen,
     clearAllNotifications,
     reportError,
     showSuccess,

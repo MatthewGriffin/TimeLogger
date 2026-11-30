@@ -55,6 +55,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: 'Sprint Planning' }
   },
   {
+    path: '/support-tickets',
+    name: 'SupportTickets',
+    component: () => import('@/features/support-tickets/SupportTickets.vue'),
+    meta: { title: 'Support Tickets' }
+  },
+  {
     path: '/pull-requests',
     name: 'PullRequests',
     component: () => import('@/features/pull-requests/PullRequests.vue'),
@@ -88,7 +94,7 @@ const router = createRouter({
 })
 
 router.beforeEach((to, _from, next) => {
-  document.title = `TimeLogger - ${String(to.meta.title) || 'App'}`
+  document.title = `Workbench - ${String(to.meta.title) || 'App'}`
   next()
 })
 

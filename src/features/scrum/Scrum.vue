@@ -17,7 +17,7 @@
           <ScrumDayPanel :day="report.yesterday" label="Yesterday" />
           <ScrumPlannedPanel
             :planned="plannedToday"
-            :meetings="report.today.entries.filter(entry => entry.fromCalendar)"
+            :meetings="todaysMeetings"
             @open-search="openSearch"
             @remove="removePlanned"
           />
@@ -56,6 +56,7 @@ import GitHubPullRequestsPanel from '@/features/scrum/components/GitHubPullReque
 import { useScrum, setExtraTickets } from '@/features/scrum/composables/useScrum'
 import { usePlannedWork } from '@/features/scrum/composables/usePlannedWork'
 import { executeApi } from '@/shared/utils/api'
+import { mergeByTicket } from '@/features/scrum/utils/mergeByTicket'
 import type { ScrumPlanItem } from '@/features/scrum/models/scrumPlanItem'
 import type { JiraIssueResult } from '@/features/scrum/models/jiraIssueResult'
 
@@ -101,6 +102,10 @@ const plannedToday = computed<ScrumPlanItem[]>(() => {
   return [...chosen, ...inProgress.value.filter(item => !keys.has(item.ticketId.toLowerCase()))]
 })
 
+const todaysMeetings = computed(() =>
+  mergeByTicket(report.value?.today.entries.filter(entry => entry.fromCalendar) ?? [])
+)
+
 const openSearch = () => {
   reset()
   isSearchOpen.value = true
@@ -126,6 +131,8 @@ onMounted(async () => {
   } catch {
     // Meetings are a bonus here; the report still loads without them.
   }
+  // Gives synced meetings their keyword ticket, so the report shows it.
+  await entriesStore.loadUnticketedMeetings(localDate())
   await load()
   await loadInProgress()
   await setExtraTickets(inProgress.value.map(item => item.ticketId))

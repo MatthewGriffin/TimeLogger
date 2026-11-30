@@ -41,7 +41,7 @@
           <button type="button" class="btn-nav" @click="setLunchBreak" :disabled="entriesStore.isLoading || !lunchStartTime || !lunchEndTime">Set lunch break</button>
         </div>
 
-        <div v-if="entriesByDate.length > 0" class="entries-table">
+        <div v-if="entriesByDate.length > 0" ref="entriesTableEl" class="entries-table" :style="taskColumnStyle">
           <div class="table-header">
             <div class="col-task">Task</div>
             <div class="col-ticket">Ticket</div>
@@ -244,34 +244,13 @@
             <div class="suggestion-preview">{{ jiraStore.lastQuery }}</div>
           </div>
 
-          <div class="suggestion-item">
-            <label class="suggestion-label">{{ jiraStore.lastQuery ? 'Your Matching Tickets:' : 'Your In-Progress Tickets:' }}</label>
-            <button
-              v-for="match in jiraStore.matches"
-              :key="match.key"
-              type="button"
-              class="ticket-match"
-              @click="acceptTicket(match)"
-            >
-              <span class="ticket-match-key">{{ match.key }}</span>
-              <span class="ticket-match-summary">{{ match.summary }}</span>
-              <span v-if="match.status" class="ticket-match-status">{{ match.status }}</span>
-            </button>
-          </div>
-
-          <div v-if="!jiraStore.lastQuery && timeTicketMatches.length" class="suggestion-item">
-            <label class="suggestion-label">Time Tickets:</label>
-            <button
-              v-for="match in timeTicketMatches"
-              :key="match.key"
-              type="button"
-              class="ticket-match"
-              @click="acceptTicket(match)"
-            >
-              <span class="ticket-match-key">{{ match.key }}</span>
-              <span class="ticket-match-summary">{{ match.summary }}</span>
-            </button>
-          </div>
+          <TicketPicker
+            :matches="jiraStore.matches"
+            :time-tickets="jiraStore.lastQuery ? [] : timeTicketMatches"
+            :exclude="loggedTodayKeys"
+            :label="jiraStore.lastQuery ? 'Your Matching Tickets:' : 'Your In-Progress Tickets:'"
+            @select="acceptTicket"
+          />
 
           <div class="lookup-note">
             <span>ℹ️</span>
@@ -285,6 +264,23 @@
       </div>
     </div>
 
+    <!-- An entry in the way of an edit -->
+    <div v-if="moveConflict" class="modal-overlay" @click.self="declineMoveConflict">
+      <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="move-conflict-title">
+        <div class="modal-header">
+          <h2 id="move-conflict-title">Entry in the way</h2>
+        </div>
+        <p>
+          <strong>{{ moveConflict.conflict.name }}</strong> ({{ moveConflict.conflict.startTime }}–{{ moveConflict.conflict.endTime }})
+          conflicts with this change. Move it to start at {{ moveConflict.edit.endTime }}?
+        </p>
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary" @click="declineMoveConflict">No, keep it as it is</button>
+          <button type="button" class="btn-primary" @click="moveConflictingEntry">Move it</button>
+        </div>
+      </div>
+    </div>
+
     <MeetingTicketPrompt :meetings="unmappedMeetings" @close="onPromptClose" />
     <MeetingConflictPrompt />
     <LunchConflictPrompt />
@@ -292,7 +288,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { useEntriesStore } from '@/shared/stores/entries'
 import type { TimeEntry } from '@/shared/stores/entries'
@@ -308,6 +304,7 @@ import LunchConflictPrompt from '@/features/entries/components/LunchConflictProm
 import { useTicketOptions } from '@/shared/composables/useTicketOptions'
 import { timeTicketDetail, useTimeTickets } from '@/shared/composables/useTimeTickets'
 import TicketHint from '@/shared/components/TicketHint.vue'
+import TicketPicker from '@/shared/components/TicketPicker.vue'
 import TicketLabel from '@/shared/components/TicketLabel.vue'
 import { localDate } from '@/shared/utils/dates'
 
@@ -349,9 +346,59 @@ const timeTicketMatches = computed<JiraMatch[]>(() => {
     .map(ticket => ({ key: ticket.key, summary: timeTicketDetail(ticket), status: '', confidence: 1 }))
 })
 
+// Tickets that already have an entry today are left out of the lookup.
+const loggedTodayKeys = computed(() =>
+  entriesStore.getTodayEntries().map(entry => entry.ticketId ?? '').filter(Boolean))
+
 const entriesByDate = computed(() => {
   return entriesStore.getEntriesByDate(selectedDate.value)
 })
+
+// A task name wraps onto two lines before the table is allowed to widen. When a
+// name needs more than two lines at the usual width, the task column grows just
+// enough to bring it back to two, rather than the table stretching without limit.
+const entriesTableEl = ref<HTMLElement | null>(null)
+const taskColumnWidth = ref(0)
+const taskColumnStyle = computed(() => (taskColumnWidth.value ? { '--task-col-min': `${taskColumnWidth.value}px` } : {}))
+
+const updateTaskColumnWidth = async () => {
+  await nextTick()
+  const sample = entriesTableEl.value?.querySelector<HTMLElement>('.table-body .col-task')
+  if (!sample) { taskColumnWidth.value = 0; return }
+  const style = getComputedStyle(sample)
+  const probe = document.createElement('div')
+  probe.style.cssText = `position:absolute;visibility:hidden;left:-9999px;top:0;font:${style.font};letter-spacing:${style.letterSpacing};overflow-wrap:normal;word-break:normal;`
+  document.body.appendChild(probe)
+  try {
+    probe.textContent = 'X'
+    probe.style.whiteSpace = 'normal'
+    probe.style.width = '10000px'
+    const lineHeight = probe.offsetHeight
+    let needed = 0
+    for (const entry of entriesByDate.value) {
+      const text = entry.isLunch ? 'Lunch break' : entry.taskName
+      probe.textContent = text
+      probe.style.whiteSpace = 'nowrap'
+      probe.style.width = 'max-content'
+      let high = Math.ceil(probe.getBoundingClientRect().width)
+      probe.style.whiteSpace = 'normal'
+      let low = 1
+      // The narrowest width that still fits the name on two lines.
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2)
+        probe.style.width = `${middle}px`
+        if (probe.offsetHeight <= lineHeight * 2 + 1) high = middle
+        else low = middle + 1
+      }
+      needed = Math.max(needed, high)
+    }
+    taskColumnWidth.value = needed ? needed + 2 : 0
+  } finally {
+    probe.remove()
+  }
+}
+
+watch(entriesByDate, () => { void updateTaskColumnWidth() }, { flush: 'post', deep: true })
 
 const totalHours = computed(() => {
   const minutes = entriesByDate.value.filter(e => !e.isLunch).reduce((sum, e) => sum + (Number(e.duration) || 0), 0)
@@ -560,38 +607,51 @@ const submitEditEntry = async () => {
       : undefined
     const conflicts = response?.conflict?.entries || []
     if (conflicts.length === 1) {
-      const conflict = conflicts[0]
-      const move = window.confirm(
-        `${conflict.name} (${conflict.startTime}-${conflict.endTime}) conflicts with this change. ` +
-        `Move it to start at ${edit.endTime}?`
-      )
-      if (move) {
-        try {
-          const [startHour, startMin] = edit.endTime.split(':').map(Number)
-          const [endHour, endMin] = conflict.endTime.split(':').map(Number)
-          await entriesStore.updateEntry(String(conflict.id), {
-            startTime: edit.endTime,
-            endTime: conflict.endTime,
-            duration: (endHour * 60 + endMin) - (startHour * 60 + startMin)
-          })
-          await entriesStore.updateEntry(edit.id, {
-            taskName: edit.taskName,
-            ticketId: edit.ticketId,
-            startTime: edit.startTime,
-            endTime: edit.endTime,
-            duration
-          })
-          editingEntry.value = null
-          uiStore.showSuccess(`${conflict.name} moved and entry updated successfully`)
-          return
-        } catch {
-          uiStore.showError(entriesStore.error || 'Could not move the conflicting entry')
-          return
-        }
-      }
+      // Offered in a dialog; accepting runs moveConflictingEntry below.
+      moveConflict.value = { conflict: conflicts[0], edit: { ...edit }, duration }
+      return
     }
     uiStore.showError(entriesStore.error || 'Failed to update entry')
   }
+}
+
+// One entry in the way of an edit can be moved to start where the edit ends.
+const moveConflict = ref<{
+  conflict: { id: number; name: string; startTime: string; endTime: string }
+  edit: TimeEntry
+  duration: number
+} | null>(null)
+
+const moveConflictingEntry = async () => {
+  const pending = moveConflict.value
+  if (!pending) return
+  const { conflict, edit, duration } = pending
+  moveConflict.value = null
+  try {
+    const [startHour, startMin] = edit.endTime.split(':').map(Number)
+    const [endHour, endMin] = conflict.endTime.split(':').map(Number)
+    await entriesStore.updateEntry(String(conflict.id), {
+      startTime: edit.endTime,
+      endTime: conflict.endTime,
+      duration: (endHour * 60 + endMin) - (startHour * 60 + startMin)
+    })
+    await entriesStore.updateEntry(edit.id, {
+      taskName: edit.taskName,
+      ticketId: edit.ticketId,
+      startTime: edit.startTime,
+      endTime: edit.endTime,
+      duration
+    })
+    editingEntry.value = null
+    uiStore.showSuccess(`${conflict.name} moved and entry updated successfully`)
+  } catch {
+    uiStore.showError(entriesStore.error || 'Could not move the conflicting entry')
+  }
+}
+
+const declineMoveConflict = () => {
+  moveConflict.value = null
+  uiStore.showError(entriesStore.error || 'Failed to update entry')
 }
 
 const cancelEdit = () => {
@@ -666,6 +726,7 @@ const closeTicketLookup = () => {
 }
 
 onMounted(async () => {
+  void document.fonts?.ready.then(() => updateTaskColumnWidth())
   try {
     // A dashboard "Calendar conflicts" link may pass a specific date to jump to.
     const dateQuery = route.query.date
@@ -840,7 +901,7 @@ onUnmounted(() => window.removeEventListener('timelogger:focus-request', onFocus
 /* Content */
 .entries-content {
   padding: 3rem;
-  max-width: 1400px;
+  max-width: var(--page-max);
   margin: 0 auto;
 }
 
@@ -1198,46 +1259,6 @@ onUnmounted(() => window.removeEventListener('timelogger:focus-request', onFocus
   word-break: break-word;
 }
 
-.ticket-match {
-  display: flex;
-  align-items: baseline;
-  gap: 0.75rem;
-  width: 100%;
-  padding: 0.75rem 1rem;
-  margin-bottom: 0.5rem;
-  background: var(--color-control);
-  border: 1px solid var(--color-border-strong);
-  border-radius: 0.5rem;
-  color: var(--color-text-muted);
-  font-size: 0.95rem;
-  text-align: left;
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
-}
-
-.ticket-match:hover,
-.ticket-match:focus-visible {
-  background: rgba(6, 182, 212, 0.12);
-  border-color: rgba(6, 182, 212, 0.45);
-}
-
-.ticket-match-key {
-  flex-shrink: 0;
-  color: var(--color-accent);
-  font-weight: 600;
-}
-
-.ticket-match-summary {
-  flex: 1;
-  word-break: break-word;
-}
-
-.ticket-match-status {
-  flex-shrink: 0;
-  color: var(--color-text-subtle);
-  font-size: 0.8rem;
-}
-
 .lookup-note {
   display: flex;
   gap: var(--space-sm);
@@ -1258,6 +1279,30 @@ onUnmounted(() => window.removeEventListener('timelogger:focus-request', onFocus
   color: var(--color-text-muted);
   font-size: 0.9rem;
   line-height: 1.4;
+}
+
+/* On a wide window the header and rows share one set of columns, so a wide task
+   column lines up in every row. The task column is at least wide enough for a name
+   to fit on two lines (--task-col-min); beyond that the table scrolls sideways. */
+@media (min-width: 1025px) {
+  .entries-table {
+    display: grid;
+    grid-template-columns: minmax(var(--task-col-min, 8rem), 2fr) repeat(5, minmax(min-content, 1fr));
+    column-gap: 1rem;
+    overflow-x: auto;
+  }
+
+  .table-header,
+  .table-body {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: subgrid;
+  }
+
+  .table-row {
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+  }
 }
 
 /* Responsive */

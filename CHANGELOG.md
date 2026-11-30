@@ -4,6 +4,95 @@ What's new in each version, written for the people using the app. These notes
 appear in the update popup and on the GitHub release, so keep them in plain
 language. A version with nothing to notice can say "No visible changes."
 
+## 0.9.5
+
+- TimeLogger is now called Workbench in the app: the window title, sidebar, About page, update messages and notifications. The installer, Start menu entry, data folder and update feed keep the old name for now, so updating and your saved data are not affected.
+- New Support Tickets page. It lists the tickets in your Jira support filter with the reporter, assignee, support rank, product, module and current status, with a Show just mine switch that is on by default. Paste a filter number or link to change the filter. The list refreshes every five minutes.
+- Wider screens: pages use more of the window, with Sprint Planning, Notes, the Dashboard and pull request and support ticket cards flowing into columns. Submit Time keeps a readable width, and the Dashboard stops widening at about 2200 pixels.
+- Sprint Planning: a ticket that is in progress or in the pull request column has an Open PR button when GitHub is connected and a pull request names it. The status text beside Notes on each ticket is gone, since the column already says it.
+- Sprint Planning and the Dashboard: the story points expected by now allow for support, so a sprint with a lot of support no longer shows as behind just because of it.
+- Jira ticket lookups now share one list that scrolls when it is long. Time tickets are behind a Show time tickets tick box, tickets that are past development are hidden unless you search by key, and Daily Entries leaves out tickets that already have an entry today.
+- Daily Scrum: a ticket that appears more than once in a day shows as a single line, with its time added up and each different task name listed.
+- Meetings such as the Daily Scrum now get their ticket automatically on Daily Scrum and Submit Time, not only after you open Daily Entries or Calendar.
+- Notifications: opening the page clears the number on the sidebar and keeps the notifications listed. The count is also spaced from the Clear all button.
+- Notes: a new button on each note asks the AI to look at its category again. Creating and deleting categories, and moving a conflicting entry on Daily Entries, now use proper dialogs in the app.
+- Daily Entries: long task names wrap onto two lines. Calendar: event names in the month view are no longer cut off after twelve characters.
+- Scroll bars are now slim and dark to match the rest of the app.
+
+## 0.9.5-beta.16
+
+- Daily Scrum: a ticket that appears more than once in a day now shows as a single line, with its time added up and each different task name listed. This applies to yesterday's work and today's meetings.
+- Notifications: opening the page now clears the number on the sidebar. The notifications stay listed until you open, complete or clear them.
+- Notifications: there's now space between the count and the Clear all button.
+- Meetings such as the Daily Scrum now get their ticket automatically when Daily Scrum or Submit Time imports or lists them. Before, Submit Time showed them as having no ticket until you had opened Daily Entries or Calendar.
+
+## 0.9.5-beta.15
+
+- Scroll bars across the app are now slim, rounded and dark to match the rest of it, instead of the default Windows bar. They brighten when you hover over them and turn the accent colour while you drag.
+
+## 0.9.5-beta.14
+
+- Calendar: event names in the month view are no longer cut off after twelve characters. The whole name shows, wrapping onto a second line, and only a longer one is shortened (hover for the full name).
+
+## 0.9.5-beta.13
+
+- Notes: creating and deleting a category now use proper dialogs in the app instead of the browser's pop-up boxes. Deleting a category with notes in it asks, in one dialog, whether to move the notes to another category or delete them too.
+- Daily Entries: the question about moving a conflicting entry when you edit one is a dialog too.
+
+## 0.9.5-beta.12
+
+- Notes: each note now has a 🏷️ button that asks the AI to look at its category again without changing the text. A different suggestion appears for you to accept or edit like any other. If the AI would keep the category, it says so, and if the local AI isn't available it says that instead. Notes linked to a ticket don't have the button, since their category is the ticket.
+
+## 0.9.5-beta.11
+
+- Dashboard: the panels now flow into as many columns as fit instead of always two, and the page stops widening at about 2200 pixels, so it no longer stretches on an ultrawide monitor.
+
+## 0.9.5-beta.10
+
+- Daily Entries: a long task name now wraps onto two lines instead of stretching the whole table. If a name needs more than two lines, the task column widens just enough to bring it back to two, and the table scrolls sideways if that is wider than the window.
+
+## 0.9.5-beta.9
+
+- Jira ticket lookups (the search button on Daily Entries, the ticket search on Notes and the meeting ticket prompt) now share one list. It scrolls when it is long, so the window no longer runs off the screen when you search with nothing typed.
+- Time tickets are now behind a Show time tickets tick box instead of filling the list.
+- Tickets that are past development no longer show in these lookups: Ready for Agile QA, All Dev Done, ready for integration testing, QA Onsite testing, Agile Test Only, Done and the like. Ready for QA Demo is the latest that still shows, and Resolved still shows because that work needs logging. A ticket you search for by its key always shows.
+- On Daily Entries, tickets that already have an entry today are left out of the lookup, with a note saying how many.
+
+## 0.9.5-beta.8
+
+- Sprint Planning: the Open PR button now also shows on tickets that are in progress, not only in the pull request column, because some ticket types can't be moved to Ready for PR but still have a pull request.
+
+## 0.9.5-beta.7
+
+- Sprint Planning and the Dashboard: the story points expected by now now allow for support. The sprint's working days are split between support (the points kept for it, or the time it has really taken if that is more) and everything else, and the planned points are spread over what is left. Time already spent on support no longer counts as time that should have gone into the planned points, so a sprint with a lot of support no longer shows as behind just because of it.
+
+## 0.9.5-beta.6
+
+- Notes: the notes now flow into several columns on a wide window instead of each stretching across the whole width.
+
+## 0.9.5-beta.5
+
+- Sprint Planning: the points and settings box, the progress box and the ticket search now sit side by side on a wide window instead of each stretching across the whole width.
+
+## 0.9.5-beta.4
+
+- TimeLogger is now called Workbench in the app: the window title, sidebar, About page, update messages and notifications. The installer, Start menu entry, data folder and update feed keep the old name for now, so updating and your saved data are not affected.
+- Submit Time no longer stretches across a wide window; it keeps a readable width in the middle again. The other pages still fill the window.
+
+## 0.9.5-beta.3
+
+- Sprint Planning: a ticket in the pull request column (such as Ready for PR) now has an Open PR button when GitHub is connected and a pull request names the ticket in its title, description or branch. It opens an open pull request if there is one, otherwise the most recent. A ticket with no match shows no button.
+- Sprint Planning: removed the status text beside Notes on each ticket, since the column already says it.
+
+## 0.9.5-beta.2
+
+- Pages now use the full width of the window instead of stopping at a fixed width in the middle. On Sprint Planning the board columns, such as Done, now sit side by side as the window gets wider instead of wrapping onto another row. Daily Entries and the Calendar widen the same way, and the pull request cards (on Pull Requests and Daily Scrum) and the Support Tickets cards flow into several columns on a wide window.
+
+## 0.9.5-beta.1
+
+- New Support Tickets page, above Pull Requests. It lists the tickets in your Jira support filter (the 4th line support filter by default), with the reporter, assignee, support rank, product and module, and a coloured label for the ticket's current status, such as Under Investigation, Code Change Required or Waiting for customer. Support tickets get passed between developers, so it shows all of them, with a Show just mine switch that is on by default. Select a ticket to open it in Jira.
+- The filter can be changed on the page by pasting a filter number or link, like the board on Sprint Planning. The list refreshes itself every five minutes.
+
 ## 0.9.4
 
 - The activity type an entry gets now takes its ticket into account. On a support ticket (its type, project, label or component says support or 4th line), a Defect is sent as Support-Fix and anything else as Support-Investigation. Reviews, meetings and QA keep their own type, and entries on other tickets are decided by their name as before. The same rule counts support time on Sprint Planning and the Dashboard.

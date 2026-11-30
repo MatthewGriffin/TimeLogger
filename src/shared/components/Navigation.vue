@@ -6,7 +6,7 @@
         <!-- Branding, not a page heading: the view supplies the page's <h1>,
              and a second one here made every page report two top-level
              headings to assistive tech. -->
-        <span v-if="sidebarOpen" class="nav-title">TimeLogger</span>
+        <span v-if="sidebarOpen" class="nav-title">Workbench</span>
       </div>
       <button
         class="nav-toggle"
@@ -40,8 +40,8 @@
         v-if="offer"
         type="button"
         class="nav-link nav-update"
-        :title="`TimeLogger ${offer.version} is available`"
-        :aria-label="`${offerLabel}: TimeLogger ${offer.version}`"
+        :title="`Workbench ${offer.version} is available`"
+        :aria-label="`${offerLabel}: Workbench ${offer.version}`"
         @click="openDialog"
       >
         <CircleArrowUp class="nav-icon-svg" aria-hidden="true" />
@@ -63,7 +63,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
-import { Bell, BookOpen, CalendarDays, CircleArrowUp, ClipboardList, GitPullRequest, LayoutDashboard, MessagesSquare, Send, Settings, Target } from 'lucide-vue-next'
+import { Bell, BookOpen, CalendarDays, CircleArrowUp, ClipboardList, GitPullRequest, LayoutDashboard, LifeBuoy, MessagesSquare, Send, Settings, Target } from 'lucide-vue-next'
 import { useUpdater } from '@/features/updates/composables/useUpdater'
 import { useUiStore } from '@/shared/stores/ui'
 
@@ -71,7 +71,7 @@ const router = useRouter()
 const uiStore = useUiStore()
 const { stage, info, openDialog } = useUpdater()
 const sidebarOpen = computed(() => uiStore.sidebarOpen)
-const unreadCount = computed(() => uiStore.unreadNotifications.length)
+const unreadCount = computed(() => uiStore.unreadNotifications.filter(n => !n.seen).length)
 // Stays up during a background recheck. A rollback is only ever offered in its dialog.
 const offer = computed(() =>
   (stage.value === 'available' || stage.value === 'checking') && info.value?.kind !== 'rollback' ? info.value : null
@@ -93,6 +93,7 @@ const navItems = [
   { path: '/entries', label: 'Daily Entries', icon: ClipboardList },
   { path: '/submit', label: 'Submit Time', icon: Send },
   { path: '/sprint-planning', label: 'Sprint Planning', icon: Target },
+  { path: '/support-tickets', label: 'Support Tickets', icon: LifeBuoy },
   { path: '/pull-requests', label: 'Pull Requests', icon: GitPullRequest },
   { path: '/notifications', label: 'Notifications', icon: Bell },
   { path: '/notes', label: 'Notes', icon: BookOpen },
@@ -319,23 +320,6 @@ const isActive = (path: string) => {
 }
 
 /* Scrollbar styling */
-.nav-links::-webkit-scrollbar {
-  width: 6px;
-}
-
-.nav-links::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.nav-links::-webkit-scrollbar-thumb {
-  background: var(--color-border-strong);
-  border-radius: 3px;
-}
-
-.nav-links::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.4);
-}
-
 /* Responsive */
 @media (max-width: 768px) {
   .navigation {

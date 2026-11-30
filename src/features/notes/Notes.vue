@@ -32,7 +32,7 @@
         </div>
 
         <div class="topics-list">
-          <button class="btn-add-topic" type="button" @click="createCategory">+ Category</button>
+          <button class="btn-add-topic" type="button" @click="openNewCategory">+ Category</button>
           <button
             v-for="topic in notesStore.topics"
             :key="topic"
@@ -126,6 +126,15 @@
             <div class="note-footer">
               <span class="note-time">{{ formatDate(note.updatedAt) }}</span>
               <div class="note-actions">
+                <button
+                  v-if="!note.ticketId"
+                  type="button"
+                  class="btn-icon"
+                  :disabled="notesStore.isCategorizing(note.id)"
+                  :aria-label="`Ask AI to re-categorize note: ${noteHeading(note)}`"
+                  title="Ask AI to re-categorize this note"
+                  @click.stop="recategorize(note)"
+                >🏷️</button>
                 <button type="button" class="btn-icon" @click.stop="editNote(note)" :aria-label="`Edit note: ${noteHeading(note)}`" title="Edit">✏️</button>
                 <button
                   class="btn-icon delete"
@@ -178,6 +187,59 @@
           >{{ viewingNote.blockerResolvedAt ? 'Reopen blocker' : 'Mark resolved' }}</button>
           <button type="button" class="btn-primary" @click="editViewedNote">Edit</button>
         </div>
+      </div>
+    </div>
+
+    <!-- New category -->
+    <div v-if="newCategory" class="modal-overlay" @click.self="closeNewCategory">
+      <div class="modal modal-small" role="dialog" aria-modal="true" aria-labelledby="new-category-title">
+        <div class="modal-header">
+          <h2 id="new-category-title">New category</h2>
+          <button type="button" class="modal-close" aria-label="Close" @click="closeNewCategory">✕</button>
+        </div>
+        <form class="note-form" @submit.prevent="submitNewCategory">
+          <div class="form-group">
+            <label for="new-category-name">Category name</label>
+            <input id="new-category-name" ref="newCategoryInput" v-model="newCategory.name" type="text" maxlength="30" autocomplete="off" placeholder="e.g. Architecture">
+          </div>
+          <p v-if="newCategory.error" class="field-hint category-error" role="alert">{{ newCategory.error }}</p>
+          <div class="modal-footer">
+            <button type="button" class="btn-secondary" @click="closeNewCategory">Cancel</button>
+            <button type="submit" class="btn-primary" :disabled="newCategory.saving || !newCategory.name.trim()">{{ newCategory.saving ? 'Creating…' : 'Create category' }}</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Delete a category -->
+    <div v-if="categoryToDelete" class="modal-overlay" @click.self="closeDeleteCategory">
+      <div class="modal modal-small" role="dialog" aria-modal="true" aria-labelledby="delete-category-title">
+        <div class="modal-header">
+          <h2 id="delete-category-title">Delete “{{ categoryToDelete.topic }}”</h2>
+          <button type="button" class="modal-close" aria-label="Close" @click="closeDeleteCategory">✕</button>
+        </div>
+        <form class="note-form" @submit.prevent="submitDeleteCategory">
+          <p v-if="!categoryToDelete.count" class="new-topic-copy">This category is empty. Delete it?</p>
+          <template v-else>
+            <p class="new-topic-copy">This category has {{ categoryToDelete.count }} note{{ categoryToDelete.count === 1 ? '' : 's' }}. What should happen to {{ categoryToDelete.count === 1 ? 'it' : 'them' }}?</p>
+            <label class="choice"><input v-model="categoryToDelete.choice" type="radio" value="move"> Move {{ categoryToDelete.count === 1 ? 'it' : 'them' }} to another category</label>
+            <div v-if="categoryToDelete.choice === 'move'" class="form-group">
+              <label for="move-category-name">Move to</label>
+              <input id="move-category-name" v-model="categoryToDelete.moveTo" type="text" maxlength="30" list="move-category-options" autocomplete="off" placeholder="An existing or new category">
+              <datalist id="move-category-options">
+                <option v-for="topic in notesStore.topics.filter(name => name.toLowerCase() !== categoryToDelete!.topic.toLowerCase())" :key="topic" :value="topic" />
+              </datalist>
+            </div>
+            <label class="choice"><input v-model="categoryToDelete.choice" type="radio" value="delete"> Delete {{ categoryToDelete.count === 1 ? 'it' : 'them' }} too. This cannot be undone</label>
+          </template>
+          <p v-if="categoryToDelete.error" class="field-hint category-error" role="alert">{{ categoryToDelete.error }}</p>
+          <div class="modal-footer">
+            <button type="button" class="btn-secondary" @click="closeDeleteCategory">Cancel</button>
+            <button type="submit" class="btn-primary" :class="{ danger: categoryToDelete.count > 0 && categoryToDelete.choice === 'delete' }" :disabled="categoryToDelete.saving">
+              {{ categoryToDelete.saving ? 'Working…' : deleteButtonLabel }}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
 
@@ -245,18 +307,7 @@
               <option v-for="ticket in ticketOptions" :key="ticket.key" :value="ticket.key" :label="ticket.description" />
             </datalist>
             <TicketHint :ticket-id="notesStore.editingNote!.ticketId" />
-            <div v-if="jiraStore.matches.length > 0" class="ticket-suggestions">
-              <button
-                v-for="match in jiraStore.matches"
-                :key="match.key"
-                type="button"
-                class="ticket-match"
-                @click="applyJiraMatch(match)"
-              >
-                <span class="ticket-match-key">{{ match.key }}</span>
-                <span class="ticket-match-summary">{{ match.summary }}</span>
-              </button>
-            </div>
+            <TicketPicker v-if="jiraStore.matches.length > 0" :matches="jiraStore.matches" @select="applyJiraMatch" />
           </div>
 
           <div class="form-group checkbox blocker-toggle">
@@ -299,6 +350,7 @@ import type { JiraMatch } from '@/shared/stores/jira'
 import { useEntriesStore } from '@/shared/stores/entries'
 import { useTicketOptions } from '@/shared/composables/useTicketOptions'
 import TicketHint from '@/shared/components/TicketHint.vue'
+import TicketPicker from '@/shared/components/TicketPicker.vue'
 import TicketLabel from '@/shared/components/TicketLabel.vue'
 
 const notesStore = useNotesStore()
@@ -480,44 +532,76 @@ const editViewedNote = () => {
   if (note) editNote(note)
 }
 
-const createCategory = async () => {
-  const name = window.prompt('Name for the new note category')
-  if (name == null) return
-  const trimmed = name.trim()
-  if (!trimmed) {
-    uiStore.showError('Enter a category name')
-    return
-  }
+// New category: a dialog in place of the browser's prompt box.
+const newCategory = ref<{ name: string; error: string; saving: boolean } | null>(null)
+const newCategoryInput = ref<HTMLInputElement | null>(null)
+
+const openNewCategory = async () => {
+  newCategory.value = { name: '', error: '', saving: false }
+  await nextTick()
+  newCategoryInput.value?.focus()
+}
+const closeNewCategory = () => { newCategory.value = null }
+
+const submitNewCategory = async () => {
+  const dialog = newCategory.value
+  if (!dialog) return
+  const name = dialog.name.trim().replace(/\s+/g, ' ')
+  if (!name) { dialog.error = 'Enter a category name'; return }
+  dialog.saving = true
+  dialog.error = ''
   try {
-    const topic = await notesStore.createNoteTopic(trimmed)
+    const topic = await notesStore.createNoteTopic(name)
+    newCategory.value = null
     uiStore.showSuccess(`Category "${topic}" created`)
   } catch (error) {
-    uiStore.showError(error instanceof Error ? error.message : 'Failed to create category')
+    dialog.error = error instanceof Error ? error.message : 'Failed to create category'
+    dialog.saving = false
   }
 }
 
-const deleteCategory = async (topic: string) => {
-  const count = notesStore.notesCount[topic] || 0
-  let moveTo: string | undefined
-  if (count > 0) {
-    const moveInstead = window.confirm(`Category "${topic}" contains ${count} note${count === 1 ? '' : 's'}. Press OK to move these notes to another category, or Cancel to choose whether to delete them.`)
-    if (moveInstead) {
-      const destination = window.prompt(`Move ${count} note${count === 1 ? '' : 's'} from "${topic}" to which category? Enter an existing category name or a new name.`, DEFAULT_TOPIC)
-      if (destination == null) return
-      moveTo = destination.trim().replace(/\s+/g, ' ')
-      if (!moveTo) { uiStore.showError('Enter a destination category'); return }
-      if (moveTo.toLowerCase() === topic.toLowerCase()) { uiStore.showError('Choose a different destination category'); return }
-    } else if (!window.confirm(`Permanently delete category "${topic}" and all ${count} note${count === 1 ? '' : 's'} in it? This cannot be undone.`)) {
-      return
-    }
-  } else if (!window.confirm(`Delete the empty category "${topic}"?`)) {
-    return
+// Delete category: one dialog covers an empty category, moving its notes, or deleting them too.
+const categoryToDelete = ref<{ topic: string; count: number; choice: 'move' | 'delete'; moveTo: string; error: string; saving: boolean } | null>(null)
+
+const deleteCategory = (topic: string) => {
+  categoryToDelete.value = {
+    topic,
+    count: notesStore.notesCount[topic] || 0,
+    choice: 'move',
+    moveTo: DEFAULT_TOPIC,
+    error: '',
+    saving: false
   }
+}
+const closeDeleteCategory = () => { categoryToDelete.value = null }
+
+const deleteButtonLabel = computed(() => {
+  const dialog = categoryToDelete.value
+  if (!dialog) return ''
+  if (!dialog.count) return 'Delete category'
+  return dialog.choice === 'move' ? 'Move notes and delete category' : `Delete category and ${dialog.count} note${dialog.count === 1 ? '' : 's'}`
+})
+
+const submitDeleteCategory = async () => {
+  const dialog = categoryToDelete.value
+  if (!dialog) return
+  let moveTo: string | undefined
+  if (dialog.count > 0 && dialog.choice === 'move') {
+    moveTo = dialog.moveTo.trim().replace(/\s+/g, ' ')
+    if (!moveTo) { dialog.error = 'Enter a destination category'; return }
+    if (moveTo.toLowerCase() === dialog.topic.toLowerCase()) { dialog.error = 'Choose a different destination category'; return }
+  }
+  dialog.saving = true
+  dialog.error = ''
   try {
-    const affected = await notesStore.deleteNoteTopic(topic, moveTo)
-    uiStore.showSuccess(moveTo ? `Moved ${affected} note${affected === 1 ? '' : 's'} to "${moveTo}" and deleted "${topic}"` : `Deleted category "${topic}" and ${affected} note${affected === 1 ? '' : 's'}`)
+    const affected = await notesStore.deleteNoteTopic(dialog.topic, moveTo)
+    categoryToDelete.value = null
+    uiStore.showSuccess(moveTo
+      ? `Moved ${affected} note${affected === 1 ? '' : 's'} to "${moveTo}" and deleted "${dialog.topic}"`
+      : `Deleted category "${dialog.topic}"${dialog.count ? ` and ${affected} note${affected === 1 ? '' : 's'}` : ''}`)
   } catch {
-    uiStore.showError(notesStore.error || 'Failed to delete category')
+    dialog.error = notesStore.error || 'Failed to delete category'
+    dialog.saving = false
   }
 }
 
@@ -605,6 +689,35 @@ const categorizeInBackground = async (note: Note) => {
     pendingCategoryChoices.value = { ...pendingCategoryChoices.value, [note.id]: suggestion.topic }
   } catch {
     // Categorisation is best-effort: the note keeps its current category.
+  } finally {
+    notesStore.setCategorizing(note.id, false)
+  }
+}
+
+/**
+ * Ask the AI to look at a note again without changing its text, for when the
+ * category it was given is wrong. A different answer is offered for approval like
+ * any other suggestion; the same answer is reported, so it doesn't look like
+ * nothing happened.
+ */
+const recategorize = async (note: Note) => {
+  if (note.ticketId || notesStore.isCategorizing(note.id)) return
+  notesStore.setCategorizing(note.id, true)
+  try {
+    const suggestion = await notesStore.suggestTopic(note.content, note.ticketId, note.title)
+    const current = notesStore.notes.find(existing => existing.id === note.id)
+    if (!current) return
+    if (suggestion.unavailable) {
+      uiStore.showError("The local AI isn't available right now, so the category couldn't be re-checked.")
+      return
+    }
+    if (suggestion.topic.toLowerCase() === current.topic.toLowerCase()) {
+      notesStore.clearPendingTopicSuggestion(note.id)
+      uiStore.showInfo(`The AI would still file this note under "${current.topic}".`)
+      return
+    }
+    notesStore.setPendingTopicSuggestion(note.id, suggestion)
+    pendingCategoryChoices.value = { ...pendingCategoryChoices.value, [note.id]: suggestion.topic }
   } finally {
     notesStore.setCategorizing(note.id, false)
   }
@@ -927,10 +1040,11 @@ onUnmounted(() => {
   color: var(--color-text-subtle);
 }
 
-/* Notes List */
+/* Notes List: as many columns as fit, so a note doesn't stretch across a wide window. */
 .notes-list {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 32rem), 1fr));
+  align-items: start;
   gap: 1rem;
 }
 
@@ -1186,6 +1300,10 @@ onUnmounted(() => {
   max-width: 420px;
 }
 
+.choice { display: flex; align-items: center; gap: .5rem; color: var(--color-text); cursor: pointer; }
+.category-error { color: var(--color-danger); margin: 0; }
+.btn-primary.danger { background: var(--color-danger); border-color: var(--color-danger); }
+
 .new-topic-copy {
   color: var(--color-text-muted);
   line-height: 1.6;
@@ -1279,84 +1397,12 @@ onUnmounted(() => {
   cursor: not-allowed;
 }
 
-.ticket-suggestions {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  max-height: 160px;
-  overflow-y: auto;
-}
-
-.ticket-match {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  width: 100%;
-  padding: 0.5rem 0.75rem;
-  border: 0;
-  border-radius: 0.375rem;
-  background: var(--color-control);
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background 0.2s ease;
-}
-
-.ticket-match:hover {
-  background: var(--color-control-hover);
-}
-
-.ticket-match:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
-.ticket-match-key {
-  font-weight: 600;
-  color: var(--color-accent);
-}
-
-.ticket-match-summary {
-  color: var(--color-text-muted);
-  font-size: 0.85rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .btn-primary:hover {
   transform: translateY(-2px);
 }
 
 .btn-secondary:hover {
   background: var(--color-control-hover);
-}
-
-/* Scrollbar */
-.notes-sidebar::-webkit-scrollbar,
-.notes-main::-webkit-scrollbar,
-.modal::-webkit-scrollbar {
-  width: 6px;
-}
-
-.notes-sidebar::-webkit-scrollbar-track,
-.notes-main::-webkit-scrollbar-track,
-.modal::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.notes-sidebar::-webkit-scrollbar-thumb,
-.notes-main::-webkit-scrollbar-thumb,
-.modal::-webkit-scrollbar-thumb {
-  background: var(--color-border-strong);
-  border-radius: 3px;
-}
-
-.notes-sidebar::-webkit-scrollbar-thumb:hover,
-.notes-main::-webkit-scrollbar-thumb:hover,
-.modal::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.4);
 }
 
 /* Responsive */

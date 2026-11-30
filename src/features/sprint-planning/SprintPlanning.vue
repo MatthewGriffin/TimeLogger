@@ -32,6 +32,8 @@
         </div>
       </div>
 
+      <!-- Points, progress and ticket search sit side by side when the window is wide enough -->
+      <div class="top-row">
       <!-- Points against what is available -->
       <section class="card points-card" aria-label="Story points">
         <div class="points-figures">
@@ -94,7 +96,7 @@
         <div class="points-figures">
           <div>
             <strong :class="{ over: progress.points.behind > 0.5 }">{{ progress.points.completed }} / {{ progress.points.expected }}</strong>
-            <span>pts completed / expected by now · {{ progress.points.planned }} planned. Completed means in the pull request column or any after it</span>
+            <span>pts completed / expected by now · {{ progress.points.planned }} planned. Completed means in the pull request column or any after it. Expected allows for the time kept for support</span>
           </div>
           <div v-if="progress.support">
             <strong :class="{ over: progress.support.remainingMins < 0 }">{{ formatMinutes(progress.support.spentMins) }} / {{ formatMinutes(progress.support.budgetMins) }}</strong>
@@ -124,6 +126,7 @@
         </ul>
         <p v-else-if="searched && !searching" class="muted">No open tickets matched.</p>
       </section>
+      </div>
 
       <!-- Planning: the list -->
       <section v-if="!isActive" aria-label="Planned tickets">
@@ -152,15 +155,21 @@
 
       <!-- Active: progress, limited to the user's own tickets -->
       <section v-else class="board" aria-label="Sprint progress">
-        <div v-for="column in columns" :key="column.name" class="column">
+        <div v-for="(column, columnIndex) in columns" :key="column.name" class="column">
           <h2>{{ column.name }} <span class="muted">({{ column.tickets.length }} · {{ columnPoints(column) }} pts)</span></h2>
           <p v-if="!column.tickets.length" class="muted">Nothing here.</p>
           <article v-for="ticket in column.tickets" :key="ticket.key" class="card ticket-card">
             <div><strong>{{ ticket.key }}</strong> <span class="muted">{{ ticket.points ?? '–' }} pts</span></div>
             <p>{{ ticket.summary }}</p>
             <div class="ticket-foot">
-              <span class="muted">{{ ticket.status }}</span>
               <span class="foot-actions">
+                <button
+                  v-if="pullRequests[ticket.key] && mayHavePullRequest(column.name, columnIndex, ticket.statusCategory)"
+                  class="link"
+                  type="button"
+                  :title="`${pullRequests[ticket.key].title} (#${pullRequests[ticket.key].number}, ${pullRequests[ticket.key].state})`"
+                  @click="openPullRequest(pullRequests[ticket.key].url)"
+                >Open PR ↗</button>
                 <button class="link" type="button" :aria-expanded="openNotes === ticket.key" @click="toggleNotes(ticket.key)">
                   Notes<template v-if="ticket.noteCount"> ({{ ticket.noteCount }})</template>
                 </button>
@@ -182,8 +191,8 @@ import { useSprintPlan, formatMinutes } from './composables/useSprintPlan'
 import type { BoardColumnView, PlanState } from './composables/useSprintPlan'
 
 const {
-  state, progress, tickets, summary, loading, busy, error, results, searching, searched, columns, refreshing, refreshedAt,
-  load, loadBoardColumns, loadProgress, setSupport, setEndsOn, search, add, remove, setPoints, setCapacity, setBoard, refresh, start, finish, openBoard, loadNotes, addNote
+  state, progress, pullRequests, tickets, summary, loading, busy, error, results, searching, searched, columns, refreshing, refreshedAt,
+  load, loadBoardColumns, loadProgress, loadPullRequests, openPullRequest, setSupport, setEndsOn, search, add, remove, setPoints, setCapacity, setBoard, refresh, start, finish, openBoard, loadNotes, addNote
 } = useSprintPlan()
 
 const query = ref('')
@@ -237,6 +246,12 @@ const saveSupport = () => {
 }
 const saveEndsOn = () => saved(setEndsOn(endsOnText.value || null))
 
+// A ticket waiting in the pull request column usually has a pull request open for review.
+const isPullRequestColumn = (name: string) => /\bPR\b|pull request|code review|in review/i.test(name)
+// Some ticket types can't be moved to the pull request column yet still have a pull request, so
+// anything in progress is checked too: in a column between the first and the last, or In Progress in Jira.
+const mayHavePullRequest = (name: string, index: number, category: string) =>
+  isPullRequestColumn(name) || category === 'indeterminate' || (index > 0 && index < columns.value.length - 1)
 const columnPoints = (column: BoardColumnView) => column.tickets.reduce((total, ticket) => total + (ticket.points ?? 0), 0)
 const formatDay = (day: string) => new Date(`${day}T00:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
 
@@ -277,11 +292,13 @@ onMounted(async () => {
   if (tickets.value.length) await refresh(true)
   if (isActive.value) await loadBoardColumns()
   await loadProgress()
+  void loadPullRequests()
   refreshTimer = setInterval(async () => {
     if (typing() || !tickets.value.length) return
     await refresh(true)
     if (isActive.value) await loadBoardColumns()
     await loadProgress()
+    void loadPullRequests()
   }, REFRESH_EVERY_MS)
 })
 
@@ -296,6 +313,8 @@ onUnmounted(() => clearInterval(refreshTimer))
 .page-sub { margin: .35rem 0 0; color: var(--color-text-muted); }
 .header-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .sprint-body { display: flex; flex-direction: column; gap: var(--space-lg); }
+/* As many side by side as fit, so the settings and search don't stretch across a wide window. */
+.top-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr)); gap: var(--space-lg); align-items: start; }
 .btn { padding: .55rem 1rem; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-control); color: var(--color-text); cursor: pointer; }
 .btn:disabled { opacity: .55; cursor: default; }
 .btn-primary { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-on-accent, #fff); }
@@ -342,7 +361,7 @@ label.wide input, .search-row .grow input { width: 100%; }
 .column { display: flex; flex-direction: column; gap: .75rem; padding: .75rem; border-radius: var(--radius-md); background: var(--color-surface); }
 .ticket-card p { margin: .4rem 0; overflow-wrap: anywhere; }
 .ticket-card { padding-bottom: 0; }
-.ticket-foot { display: flex; justify-content: space-between; align-items: center; padding-bottom: .75rem; font-size: .85rem; }
+.ticket-foot { display: flex; justify-content: flex-end; align-items: center; padding-bottom: .75rem; font-size: .85rem; }
 .foot-actions { display: flex; gap: 1rem; }
 .link { background: none; border: 0; color: var(--color-accent); cursor: pointer; padding: 0; font: inherit; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
