@@ -1,26 +1,19 @@
-import { computed, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { executeApi, asList, ApiError } from '@/shared/utils/api'
 import { asRecord, asString } from '@/shared/utils/schema'
 import { toTicket, type SupportTicket } from '@/features/support-tickets/useSupportTickets'
+import { choices, filterTickets, jiraSearchLink, productOf, type SbomFilters } from './filtering'
 
-export interface SbomTicket extends SupportTicket {
-  /** The product views whose search found it. */
-  views: string[]
+export interface SbomSettings {
+  filterId: string
+  baseUrl: string
+  filterLink: string
 }
 
-export interface SbomView {
-  id: string
-  label: string
-  /** Where "Open in Jira" goes. */
-  link: string
-  /** What the filter box shows: what was saved, else the default link. */
-  value: string
-}
-
-export const ALL_VIEWS = 'all'
 const MINE_KEY = 'sbom-tickets-mine-only'
-const VIEW_KEY = 'sbom-tickets-view'
+const PRODUCTS_KEY = 'sbom-tickets-products'
+const DEFAULT_PRODUCTS = ['EPR', 'EPR Microservices']
 
 // Remembered between visits; a browser that won't store it just starts afresh.
 const read = (key: string) => {
@@ -30,51 +23,74 @@ const write = (key: string, value: string) => {
   try { localStorage.setItem(key, value) } catch { /* only remembered for this visit */ }
 }
 
-const toView = (raw: unknown): SbomView => {
-  const row = asRecord(raw)
-  return { id: asString(row.id), label: asString(row.label), link: asString(row.link), value: asString(row.value) }
+const readProducts = (): string[] => {
+  const saved = read(PRODUCTS_KEY)
+  if (saved === null) return [...DEFAULT_PRODUCTS]
+  try {
+    const parsed: unknown = JSON.parse(saved)
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [...DEFAULT_PRODUCTS]
+  } catch { return [...DEFAULT_PRODUCTS] }
 }
 
-const toSbomTicket = (raw: unknown): SbomTicket => ({
-  ...toTicket(raw),
-  views: asList<unknown>(asRecord(raw), 'views').map(view => asString(view))
-})
+const toSettings = (raw: unknown): SbomSettings => {
+  const row = asRecord(raw)
+  return { filterId: asString(row.filterId), baseUrl: asString(row.baseUrl), filterLink: asString(row.filterLink) }
+}
 
-/** The SBOM tickets, narrowed by product and to the ones assigned to you. */
+/** The SBOM filter's tickets, with the options to search and narrow them. */
 export function useSbomTickets() {
-  const tickets = ref<SbomTicket[]>([])
-  const views = ref<SbomView[]>([])
-  const selected = ref(read(VIEW_KEY) || ALL_VIEWS)
-  const mineOnly = ref(read(MINE_KEY) !== 'false')
+  const tickets = ref<SupportTicket[]>([])
+  const settings = ref<SbomSettings>({ filterId: '', baseUrl: '', filterLink: '' })
+  const filters = reactive<SbomFilters>({
+    products: readProducts(),
+    module: '',
+    status: '',
+    priority: '',
+    search: '',
+    mineOnly: read(MINE_KEY) !== 'false'
+  })
   const loading = ref(false)
   const error = ref('')
-  const warnings = ref<string[]>([])
+  const truncated = ref(false)
   const fetchedAt = ref<Date | null>(null)
 
-  const inView = computed(() => selected.value === ALL_VIEWS ? tickets.value : tickets.value.filter(ticket => ticket.views.includes(selected.value)))
-  const visible = computed(() => (mineOnly.value ? inView.value.filter(ticket => ticket.isMine) : inView.value))
-  const mineCount = computed(() => inView.value.filter(ticket => ticket.isMine).length)
-  const countFor = (id: string) => {
-    const list = id === ALL_VIEWS ? tickets.value : tickets.value.filter(ticket => ticket.views.includes(id))
-    return mineOnly.value ? list.filter(ticket => ticket.isMine).length : list.length
+  watch(() => filters.mineOnly, value => write(MINE_KEY, String(value)))
+  watch(() => filters.products, value => write(PRODUCTS_KEY, JSON.stringify(value)), { deep: true })
+
+  const visible = computed(() => filterTickets(tickets.value, filters))
+
+  // Each product's count is what choosing it would show, with the other options as they are.
+  const productOptions = computed(() => {
+    const matching = filterTickets(tickets.value, { ...filters, products: [], module: '' })
+    return choices(tickets.value, productOf, filters.products).map(name => ({
+      name,
+      count: matching.filter(ticket => productOf(ticket) === name).length
+    }))
+  })
+
+  const inProducts = computed(() => filterTickets(tickets.value, { products: filters.products, module: '', status: '', priority: '', search: '', mineOnly: false }))
+  const moduleOptions = computed(() => choices(inProducts.value, ticket => ticket.module, [filters.module]))
+  const statusOptions = computed(() => choices(inProducts.value, ticket => ticket.status, [filters.status]))
+  const priorityOptions = computed(() => choices(inProducts.value, ticket => ticket.priority, [filters.priority]))
+  // How many "Show just mine" is hiding, so an empty list can say so.
+  const hiddenByMine = computed(() => filters.mineOnly ? filterTickets(tickets.value, { ...filters, mineOnly: false }).length - visible.value.length : 0)
+
+  const narrowed = computed(() => Boolean(filters.module || filters.status || filters.priority || filters.search.trim()))
+  const clearNarrowing = () => Object.assign(filters, { module: '', status: '', priority: '', search: '' })
+
+  const toggleProduct = (name: string) => {
+    filters.products = filters.products.includes(name) ? filters.products.filter(item => item !== name) : [...filters.products, name]
+    // A module belongs to a product, so it may no longer be one on offer.
+    filters.module = ''
+  }
+  const allProducts = () => {
+    filters.products = []
+    filters.module = ''
   }
 
-  const selectView = (id: string) => {
-    selected.value = id
-    write(VIEW_KEY, id)
-  }
-
-  const setMineOnly = (value: boolean) => {
-    mineOnly.value = value
-    write(MINE_KEY, String(value))
-  }
+  const jiraLink = computed(() => jiraSearchLink(settings.value.baseUrl, settings.value.filterId, filters.products))
 
   const message = (err: unknown) => (err instanceof ApiError || err instanceof Error ? err.message : String(err))
-
-  const applyViews = (result: Record<string, unknown>) => {
-    const next = asList<unknown>(result, 'views').map(toView)
-    if (next.length) views.value = next
-  }
 
   const load = async (refresh = false) => {
     loading.value = true
@@ -82,17 +98,10 @@ export function useSbomTickets() {
     try {
       const result = asRecord(await executeApi('sbom_tickets_list', { refresh }))
       if (result.success === false) throw new Error(asString(result.message) || 'Could not load the SBOM tickets')
-      tickets.value = asList<unknown>(result, 'tickets').map(toSbomTicket)
-      applyViews(result)
-      const labelOf = (id: string) => views.value.find(view => view.id === id)?.label || id
-      warnings.value = [
-        ...asList<unknown>(result, 'problems').map(raw => {
-          const problem = asRecord(raw)
-          return `Couldn't load the ${asString(problem.label)} tickets: ${asString(problem.message)}`
-        }),
-        ...asList<unknown>(result, 'truncated').map(id => `${labelOf(asString(id))} has more tickets than can be shown, so only the first 500 are listed.`)
-      ]
-      fetchedAt.value = new Date()
+      tickets.value = asList<unknown>(result, 'tickets').map(toTicket)
+      settings.value = toSettings(result.settings)
+      truncated.value = Boolean(result.truncated)
+      fetchedAt.value = new Date(asString(result.fetchedAt) || Date.now())
     } catch (err) {
       error.value = message(err)
     } finally {
@@ -102,17 +111,18 @@ export function useSbomTickets() {
 
   const loadSettings = async () => {
     try {
-      applyViews(asRecord(await executeApi('sbom_tickets_settings')))
+      const result = asRecord(await executeApi('sbom_tickets_settings'))
+      if (result.settings) settings.value = toSettings(result.settings)
     } catch { /* shown by the list load */ }
   }
 
-  /** Saves one product's filter number or link (empty goes back to the default) and reloads. */
-  const setFilter = async (view: string, filter: string) => {
+  /** Saves a filter number or link (empty goes back to the default) and reloads. */
+  const setFilter = async (filter: string) => {
     error.value = ''
     try {
-      const result = asRecord(await executeApi('sbom_tickets_settings', { view, filter }))
+      const result = asRecord(await executeApi('sbom_tickets_settings', { filter }))
       if (result.success === false) throw new Error(asString(result.message))
-      applyViews(result)
+      if (result.settings) settings.value = toSettings(result.settings)
     } catch (err) {
       error.value = message(err)
       return false
@@ -126,5 +136,9 @@ export function useSbomTickets() {
     try { await invoke('open_external_url', { url }) } catch (err) { error.value = message(err) }
   }
 
-  return { tickets, visible, inView, views, selected, mineOnly, mineCount, countFor, loading, error, warnings, fetchedAt, load, loadSettings, selectView, setFilter, setMineOnly, open }
+  return {
+    tickets, visible, settings, filters, productOptions, moduleOptions, statusOptions, priorityOptions, hiddenByMine,
+    narrowed, clearNarrowing, toggleProduct, allProducts, jiraLink, loading, error, truncated, fetchedAt,
+    load, loadSettings, setFilter, open
+  }
 }

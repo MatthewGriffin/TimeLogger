@@ -1,10 +1,14 @@
 /**
  * Sprint planning.
  *
- * Two phases share one page. While planning, tickets are added to and removed
- * from a list for the next sprint and their story points are totalled against
- * the points available. Once the user confirms, the same list becomes a
- * progress view of those tickets as Jira currently reports them.
+ * Before the first sprint, tickets are added to and removed from a list and
+ * their story points are totalled against the points available. Once the user
+ * starts it, the list becomes a progress view of those tickets as Jira
+ * currently reports them. The next sprint is planned alongside it, often before
+ * the running one ends, and finishing moves straight on to that plan.
+ *
+ * Which Jira sprint the plan is for is remembered, because a sprint finished a
+ * day early here is still the one Jira shows as running.
  *
  * The list is local and nothing is written back to Jira. Notes against a ticket
  * are ordinary notes (`create_note` with a ticket id), so they appear on the
@@ -46,7 +50,15 @@ function readState() {
     // Story points for the whole sprint to keep for support, where one point is a day's work.
     supportPoints: Number.isFinite(stored.supportPoints) && stored.supportPoints >= 0 ? stored.supportPoints : null,
     // Last day of the sprint; empty means two weeks from the start.
-    endsOn: /^\d{4}-\d{2}-\d{2}$/.test(String(stored.endsOn || '')) ? stored.endsOn : ''
+    endsOn: /^\d{4}-\d{2}-\d{2}$/.test(String(stored.endsOn || '')) ? stored.endsOn : '',
+    // The next sprint's points available and kept for support; empty means the same as now.
+    nextCapacity: Number.isFinite(stored.nextCapacity) && stored.nextCapacity >= 0 ? stored.nextCapacity : null,
+    nextSupportPoints: Number.isFinite(stored.nextSupportPoints) && stored.nextSupportPoints >= 0 ? stored.nextSupportPoints : null,
+    // The Jira sprint the plan is for, and the one after it, as { name, startDate, endDate }.
+    sprint: stored.sprint?.startDate ? stored.sprint : null,
+    nextSprint: stored.nextSprint?.startDate ? stored.nextSprint : null,
+    // The start of the last finished sprint, for when the one after it wasn't known.
+    afterDay: typeof stored.afterDay === 'string' ? stored.afterDay : ''
   };
 }
 
@@ -157,15 +169,28 @@ async function fetchIssues(credentials, jql, limit) {
   return issues.map(issue => normalizeIssue(issue, fieldIds));
 }
 
-function planned() {
+// Unfinished work moves into the next sprint unless it was taken out of that plan.
+const CARRIES_OVER = "(in_current = 1 AND COALESCE(status_category, '') <> 'done' AND skip_carry = 0)";
+const IN_PLAN = { current: 'in_current = 1', next: `(in_next = 1 OR ${CARRIES_OVER})` };
+
+/** The running (or first) plan's tickets, or the next sprint's, which includes those carrying over. */
+function planned(plan = 'current') {
   return db.prepare(`
     SELECT t.ticket_id AS key, t.summary, t.status, t.status_id AS statusId, t.status_category AS statusCategory,
-      t.points, t.points_manual AS pointsManual,
+      t.points, t.points_manual AS pointsManual, ${CARRIES_OVER} AS carried,
       (SELECT COUNT(*) FROM notes n WHERE n.ticket_id = t.ticket_id COLLATE NOCASE) AS noteCount
     FROM sprint_plan_tickets t
+    WHERE ${IN_PLAN[plan]}
     ORDER BY t.added_at ASC, t.ticket_id ASC
-  `).all().map(row => ({ ...row, pointsManual: Boolean(row.pointsManual) }));
+  `).all().map(({ carried, ...row }) => ({
+    ...row,
+    pointsManual: Boolean(row.pointsManual),
+    ...(plan === 'next' ? { carried: Boolean(carried) } : {})
+  }));
 }
+
+/** Which plan a call is about. There is only a next one while a sprint runs. */
+const planOf = args => (args?.plan === 'next' && readState().phase === 'active' ? 'next' : 'current');
 
 /** Story points planned against the points available. Unestimated tickets are counted, not guessed. */
 // The board column where a ticket's development is finished and it waits for review.
@@ -221,7 +246,9 @@ async function view() {
   let columns = [];
   // Only a running sprint is counted by column; a board that can't be read falls back to status categories.
   if (state.phase === 'active') { try { columns = await readBoardColumns(); } catch { columns = []; } }
-  return { state, tickets, summary: summarisePlan(tickets, state.capacity, columns) };
+  const upcoming = state.phase === 'active' ? planned('next') : [];
+  const next = { tickets: upcoming, summary: summarisePlan(upcoming, state.nextCapacity ?? state.capacity) };
+  return { state, tickets, summary: summarisePlan(tickets, state.capacity, columns), next };
 }
 
 /**
@@ -246,6 +273,213 @@ async function refreshFromJira() {
   })();
 }
 
+// Tickets removed by hand, so that adding the user's own tickets doesn't put them back.
+const DISMISSED_KEYS = { current: 'sprint_plan_dismissed', next: 'sprint_plan_dismissed_next' };
+// A sprint Jira started this recently is still the one being planned.
+const JUST_STARTED_MS = 3 * 24 * 60 * 60 * 1000;
+const MAX_ASSIGNED = 100;
+
+function readDismissed(plan) {
+  try {
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(DISMISSED_KEYS[plan]);
+    const keys = row?.value ? JSON.parse(row.value) : [];
+    return new Set(Array.isArray(keys) ? keys : []);
+  } catch { return new Set(); }
+}
+
+function writeDismissed(plan, keys) {
+  db.prepare('INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)')
+    .run(DISMISSED_KEYS[plan], JSON.stringify([...keys]));
+}
+
+function setDismissed(plan, key, dismissed) {
+  const keys = readDismissed(plan);
+  if (dismissed) keys.add(key.toUpperCase());
+  else keys.delete(key.toUpperCase());
+  writeDismissed(plan, keys);
+}
+
+/**
+ * The board's sprints whose tickets belong in the plan. A running plan follows
+ * the sprints Jira has running. While planning it is the next one: the earliest
+ * not yet started, or one started in the last few days. A board shared by teams
+ * can have several that begin the same day, so all of those count.
+ */
+export function pickPlanSprints(sprints, phase, now = new Date()) {
+  if (phase === 'active') return sprints.filter(sprint => sprint.state === 'active');
+  const next = sprints
+    .filter(sprint => sprint.startDate && (sprint.state === 'future' ||
+      (sprint.state === 'active' && now - new Date(sprint.startDate) <= JUST_STARTED_MS)))
+    .map(sprint => ({ sprint, day: String(sprint.startDate).slice(0, 10) }))
+    .sort((a, b) => a.day.localeCompare(b.day));
+  return next.filter(entry => entry.day === next[0].day).map(entry => entry.sprint);
+}
+
+async function readBoardSprints(credentials, boardId) {
+  const sprints = [];
+  let last = false;
+  while (!last && sprints.length < 500) {
+    const response = await makeHttpRequest(
+      `${credentials.baseUrl}/rest/agile/1.0/board/${boardId}/sprint?state=active,future&maxResults=50&startAt=${sprints.length}`,
+      { method: 'GET', headers: jiraHeaders(credentials) });
+    const page = response.data?.values || [];
+    sprints.push(...page);
+    last = response.data?.isLast !== false || page.length === 0;
+  }
+  return sprints;
+}
+
+/** Puts a ticket in one plan, keeping whatever it already has in the other. */
+function putInPlan(plan, issue) {
+  const [inCurrent, inNext] = plan === 'next' ? [0, 1] : [1, 0];
+  const update = plan === 'next' ? 'in_next = 1, skip_carry = 0' : 'in_current = 1';
+  db.prepare(`
+    INSERT INTO sprint_plan_tickets (ticket_id, summary, status, status_id, status_category, points, in_current, in_next)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(ticket_id) DO UPDATE SET ${update}
+  `).run(issue.key, issue.summary, issue.status, issue.statusId, issue.statusCategory, issue.points, inCurrent, inNext);
+}
+
+const assignedJql = (sprintIds, accountId, extra = '') =>
+  `sprint in (${sprintIds.join(',')}) AND assignee = "${escapeJql(accountId)}"${extra} ORDER BY created ASC`;
+
+const sprintView = sprint => ({
+  name: String(sprint.name || ''),
+  startDate: String(sprint.startDate || '').slice(0, 10),
+  endDate: String(sprint.endDate || '').slice(0, 10)
+});
+
+/**
+ * Of several sprints running or starting together, as on a board two teams share,
+ * the ones holding the user's tickets. If none do, or there is no choice to
+ * make, they are all kept.
+ */
+async function sprintsOfUser(credentials, sprints, accountId) {
+  if (sprints.length < 2) return sprints;
+  const held = await Promise.all(sprints.map(sprint =>
+    searchIssues(credentials, assignedJql([Number(sprint.id)], accountId), { limit: 1, fields: 'key' })));
+  const mine = sprints.filter((sprint, index) => held[index].length);
+  return mine.length ? mine : sprints;
+}
+
+const startDay = sprint => String(sprint.startDate || '').slice(0, 10);
+
+/** The earliest of the dated sprints that begin after a day. */
+function sprintsAfter(sprints, day) {
+  const later = sprints.filter(sprint => startDay(sprint) > day);
+  const first = later.map(startDay).sort()[0];
+  return later.filter(sprint => startDay(sprint) === first);
+}
+
+/** How the sprints a plan is for are remembered. */
+function remembered(sprints) {
+  if (!sprints.length || !sprints[0].startDate) return null;
+  const { startDate, endDate } = sprintView(sprints[0]);
+  return { name: sprints.map(sprint => String(sprint.name || '')).join(', '), startDate, endDate };
+}
+
+/**
+ * The Jira sprints for the plan (`target`) and, while one runs, for the next
+ * plan (`next`), remembering them. A running plan stays on its own sprint until
+ * it is finished, whatever Jira says is running. Also returns what Jira has running.
+ */
+async function resolveSprints() {
+  const state = readState();
+  if (!state.boardId) return { running: [], target: [], next: [], sprint: null };
+  const credentials = resolveJiraCredentials({});
+  const all = await readBoardSprints(credentials, state.boardId);
+  const account = await getCurrentAccount(credentials);
+  const mine = sprints => sprintsOfUser(credentials, sprints, account.accountId);
+  const running = await mine(pickPlanSprints(all, 'active'));
+
+  let target;
+  let next = [];
+  let sprint = state.sprint;
+  if (state.phase !== 'active') {
+    target = await mine(pickPlanSprints(all, 'planning'));
+    sprint = remembered(target);
+  } else {
+    if (sprint) {
+      // Empty once Jira has closed it, which leaves nothing more to add to this plan.
+      target = await mine(all.filter(found => startDay(found) === state.sprint.startDate));
+    } else {
+      if (state.afterDay) {
+        target = await mine(sprintsAfter(all, state.afterDay));
+      } else {
+        const latest = running.map(startDay).sort().at(-1);
+        target = latest ? running.filter(found => startDay(found) === latest) : await mine(pickPlanSprints(all, 'planning'));
+      }
+      sprint = remembered(target);
+    }
+    if (sprint) next = await mine(sprintsAfter(all, sprint.startDate));
+  }
+
+  // Not saved if the plan moved on while Jira was answering.
+  const now = readState();
+  if (now.phase === state.phase && now.boardId === state.boardId && now.sprint?.startDate === state.sprint?.startDate) {
+    writeState({ ...now, sprint, nextSprint: remembered(next) });
+  }
+  return { running, target, next, sprint, credentials, accountId: account.accountId };
+}
+
+/** The user's unfinished tickets in some sprints. */
+async function assignedIn(sprints, credentials, accountId) {
+  const ids = sprints.map(sprint => Number(sprint.id)).filter(Number.isInteger);
+  return ids.length ? fetchIssues(credentials, assignedJql(ids, accountId, ' AND statusCategory != Done'), MAX_ASSIGNED) : [];
+}
+
+/**
+ * Add the unfinished tickets assigned to the user in the sprint each plan is
+ * for, apart from ones they have removed from it. Without a board there is no
+ * telling which sprints those are, so nothing is added.
+ */
+async function addAssignedTickets() {
+  const { target, next, credentials, accountId } = await resolveSprints();
+  const addTo = async (plan, sprints) => {
+    const found = await assignedIn(sprints, credentials, accountId);
+    // Read after Jira has answered, so a ticket removed in the meantime stays removed.
+    const dismissed = readDismissed(plan);
+    const added = [];
+    db.transaction(() => {
+      const already = new Set(planned(plan).map(ticket => ticket.key.toLowerCase()));
+      for (const issue of found) {
+        if (already.has(issue.key.toLowerCase()) || dismissed.has(issue.key.toUpperCase())) continue;
+        // One taken out of the next plan stays out of it.
+        if (plan === 'next' && db.prepare('SELECT skip_carry FROM sprint_plan_tickets WHERE ticket_id = ?').get(issue.key)?.skip_carry) continue;
+        putInPlan(plan, issue);
+        added.push(issue.key);
+      }
+    })();
+    return { added, sprints: sprints.map(sprint => String(sprint.name || '')) };
+  };
+  const current = await addTo('current', target || []);
+  const upcoming = readState().phase === 'active' ? await addTo('next', next || []) : { added: [], sprints: [] };
+  return { ...current, next: upcoming };
+}
+
+/** The sprint the plan is on and the one after it, with the user's unfinished tickets in that next one. */
+async function sprintOutlook() {
+  if (!readState().boardId) return { current: [], next: [], nextTickets: [] };
+  const found = await resolveSprints();
+  const active = readState().phase === 'active';
+  // While running, the plan's own sprint is the current one, even once Jira has closed it.
+  let current = found.running.map(sprintView);
+  if (active) current = found.target.length ? found.target.map(sprintView) : found.sprint ? [found.sprint] : [];
+  const upcoming = active ? found.next : found.target;
+  const tickets = await assignedIn(upcoming, found.credentials, found.accountId);
+  return {
+    current,
+    next: upcoming.map(sprintView),
+    nextTickets: tickets.map(issue => ({
+      key: issue.key, summary: issue.summary, status: issue.status, points: issue.points,
+      url: `${found.credentials.baseUrl}/browse/${issue.key}`
+    }))
+  };
+}
+
+/** A sprint is counted from its Jira start date, where known, so one finished early hasn't begun. */
+const startedAtFor = sprint => (sprint?.startDate ? new Date(`${sprint.startDate}T09:00:00`) : new Date()).toISOString();
+
 const fail = (action, error) => ({ success: false, message: `Could not ${action}: ${error.message}` });
 
 export const tools = [
@@ -260,7 +494,7 @@ export const tools = [
   {
     name: 'sprint_plan_search',
     description: 'Search Jira for tickets to add to the sprint plan. With no text, lists the user\'s open tickets',
-    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: [] },
+    parameters: { type: 'object', properties: { query: { type: 'string' }, plan: { type: 'string', enum: ['current', 'next'] } }, required: [] },
     handler: async (args) => {
       try {
         const credentials = resolveJiraCredentials({});
@@ -295,7 +529,7 @@ export const tools = [
             .sort((a, b) => b.score - a.score)
             .map(entry => entry.issue);
         }
-        const already = new Set(planned().map(ticket => ticket.key.toLowerCase()));
+        const already = new Set(planned(planOf(args)).map(ticket => ticket.key.toLowerCase()));
         return {
           success: true,
           issues: found.map(issue => ({ ...issue, planned: already.has(issue.key.toLowerCase()) })),
@@ -306,30 +540,37 @@ export const tools = [
   },
   {
     name: 'sprint_plan_add',
-    description: 'Add a ticket to the sprint plan (also once the sprint has started), reading its summary, status and story points from Jira',
-    parameters: { type: 'object', properties: { ticket_id: { type: 'string' } }, required: ['ticket_id'] },
+    description: 'Add a ticket to the sprint plan (also once the sprint has started), or to the next sprint\'s plan, reading its summary, status and story points from Jira',
+    parameters: { type: 'object', properties: { ticket_id: { type: 'string' }, plan: { type: 'string', enum: ['current', 'next'] } }, required: ['ticket_id'] },
     handler: async (args) => {
       try {
         const key = String(args.ticket_id || '').trim().toUpperCase();
         if (!KEY_ONLY.test(key)) return { success: false, message: 'Enter a Jira ticket key such as ABC-123' };
         const [issue] = await fetchIssues(resolveJiraCredentials({}), `key = "${escapeJql(key)}"`, 1);
         if (!issue) return { success: false, message: `${key} was not found in Jira` };
-        db.prepare(`
-          INSERT INTO sprint_plan_tickets (ticket_id, summary, status, status_id, status_category, points)
-          VALUES (?, ?, ?, ?, ?, ?)
-          ON CONFLICT(ticket_id) DO NOTHING
-        `).run(issue.key, issue.summary, issue.status, issue.statusId, issue.statusCategory, issue.points);
+        const plan = planOf(args);
+        putInPlan(plan, issue);
+        setDismissed(plan, issue.key, false);
         return { success: true, ...(await view()) };
       } catch (error) { return fail('add the ticket', error); }
     }
   },
   {
     name: 'sprint_plan_remove',
-    description: 'Remove a ticket from the sprint plan, also once the sprint has started. Its notes are kept',
-    parameters: { type: 'object', properties: { ticket_id: { type: 'string' } }, required: ['ticket_id'] },
+    description: 'Remove a ticket from the sprint plan, also once the sprint has started, or from the next sprint\'s plan. Its notes are kept',
+    parameters: { type: 'object', properties: { ticket_id: { type: 'string' }, plan: { type: 'string', enum: ['current', 'next'] } }, required: ['ticket_id'] },
     handler: async (args) => {
       try {
-        db.prepare('DELETE FROM sprint_plan_tickets WHERE ticket_id = ?').run(String(args.ticket_id || '').trim());
+        const key = String(args.ticket_id || '').trim();
+        const plan = planOf(args);
+        const row = db.prepare('SELECT in_current, in_next FROM sprint_plan_tickets WHERE ticket_id = ?').get(key);
+        if (row) {
+          // Removing from one plan leaves the other's as it is.
+          if (plan === 'next' && row.in_current) db.prepare('UPDATE sprint_plan_tickets SET in_next = 0, skip_carry = 1 WHERE ticket_id = ?').run(key);
+          else if (plan === 'current' && row.in_next) db.prepare('UPDATE sprint_plan_tickets SET in_current = 0, skip_carry = 0 WHERE ticket_id = ?').run(key);
+          else db.prepare('DELETE FROM sprint_plan_tickets WHERE ticket_id = ?').run(key);
+          setDismissed(plan, key, true);
+        }
         return { success: true, ...(await view()) };
       } catch (error) { return fail('remove the ticket', error); }
     }
@@ -366,33 +607,39 @@ export const tools = [
         capacity: { type: ['number', 'null'] },
         board: { type: 'string' },
         supportPoints: { type: ['number', 'null'] },
-        endsOn: { type: ['string', 'null'] }
+        endsOn: { type: ['string', 'null'] },
+        plan: { type: 'string', enum: ['current', 'next'] }
       },
       required: []
     },
     handler: async (args) => {
       try {
         const next = readState();
+        const forNext = planOf(args) === 'next';
+        const capacityField = forNext ? 'nextCapacity' : 'capacity';
+        const supportField = forNext ? 'nextSupportPoints' : 'supportPoints';
         if (args.capacity !== undefined) {
-          if (args.capacity === null || args.capacity === '') next.capacity = null;
+          if (args.capacity === null || args.capacity === '') next[capacityField] = null;
           else {
             const capacity = Number(args.capacity);
             if (!Number.isFinite(capacity) || capacity < 0 || capacity > 10000) return { success: false, message: 'Available story points must be a number from 0 to 10000' };
-            next.capacity = capacity;
+            next[capacityField] = capacity;
           }
         }
         if (args.board !== undefined) {
           const boardId = parseBoardId(args.board);
           if (boardId === null) return { success: false, message: 'Enter a board number or a Jira board link containing /boards/<number>' };
+          // Another board has other sprints.
+          if (boardId !== next.boardId) Object.assign(next, { sprint: null, nextSprint: null, afterDay: '' });
           next.boardId = boardId;
           next.boardUrl = parseBoardUrl(args.board);
         }
         if (args.supportPoints !== undefined) {
-          if (args.supportPoints === null || args.supportPoints === '') next.supportPoints = null;
+          if (args.supportPoints === null || args.supportPoints === '') next[supportField] = null;
           else {
             const points = Number(args.supportPoints);
             if (!Number.isFinite(points) || points < 0 || points > 50) return { success: false, message: 'Support story points for the sprint must be from 0 to 50' };
-            next.supportPoints = points;
+            next[supportField] = points;
           }
         }
         if (args.endsOn !== undefined) {
@@ -408,12 +655,15 @@ export const tools = [
   },
   {
     name: 'sprint_plan_refresh',
-    description: 'Refresh the planned tickets\' status and story points from Jira',
+    description: 'Refresh the planned tickets\' status and story points from Jira, and add the tickets assigned to the user in the sprints being planned and run',
     parameters: { type: 'object', properties: {}, required: [] },
     handler: async () => {
       try {
         await refreshFromJira();
-        return { success: true, ...(await view()) };
+        let assigned = { added: [], sprints: [] };
+        let autoAddError = '';
+        try { assigned = await addAssignedTickets(); } catch (error) { autoAddError = error.message; }
+        return { success: true, ...(await view()), autoAdded: assigned, autoAddError };
       } catch (error) { return { ...fail('refresh from Jira', error), ...(await view()) }; }
     }
   },
@@ -426,7 +676,10 @@ export const tools = [
         const current = await view();
         if (current.state.phase === 'active') return { success: true, ...current };
         if (current.tickets.length === 0) return { success: false, message: 'Add at least one ticket before starting the sprint' };
-        writeState({ ...current.state, phase: 'active', startedAt: new Date().toISOString() });
+        // The latest from Jira if it can be had; offline, the sprint last seen.
+        try { await resolveSprints(); } catch { /* the last known sprint is used */ }
+        const state = readState();
+        writeState({ ...state, phase: 'active', startedAt: startedAtFor(state.sprint), endsOn: state.endsOn || state.sprint?.endDate || '' });
         clearSupportCache();
         return { success: true, ...(await view()) };
       } catch (error) { return fail('start the sprint', error); }
@@ -434,16 +687,33 @@ export const tools = [
   },
   {
     name: 'sprint_plan_finish',
-    description: 'Finish the sprint and go back to planning. Finished tickets leave the list and unfinished ones carry over',
+    description: 'Finish the running sprint and move straight on to the next: its planned tickets and the unfinished ones carrying over become the running sprint',
     parameters: { type: 'object', properties: {}, required: [] },
     handler: async () => {
       try {
+        if (readState().phase !== 'active') return { success: false, message: 'No sprint is running' };
         // Final statuses first, so a ticket finished since the last refresh is not carried over.
         try { await refreshFromJira(); } catch { /* the last known statuses are used */ }
+        try { await resolveSprints(); } catch { /* the last known next sprint is used */ }
         const current = readState();
         db.transaction(() => {
-          db.prepare("DELETE FROM sprint_plan_tickets WHERE status_category = 'done'").run();
-          writeState({ ...current, phase: 'planning', startedAt: null, endsOn: '' });
+          db.prepare(`DELETE FROM sprint_plan_tickets WHERE NOT (in_next = 1 OR ${CARRIES_OVER})`).run();
+          db.prepare('UPDATE sprint_plan_tickets SET in_current = 1, in_next = 0, skip_carry = 0').run();
+          writeState({
+            ...current,
+            capacity: current.nextCapacity ?? current.capacity,
+            supportPoints: current.nextSupportPoints ?? current.supportPoints,
+            nextCapacity: null,
+            nextSupportPoints: null,
+            sprint: current.nextSprint,
+            nextSprint: null,
+            afterDay: current.nextSprint ? '' : current.sprint?.startDate || current.afterDay,
+            startedAt: startedAtFor(current.nextSprint),
+            endsOn: current.nextSprint?.endDate || ''
+          });
+          // What was taken out of the next plan stays out now it is the running one.
+          writeDismissed('current', readDismissed('next'));
+          writeDismissed('next', new Set());
           clearSupportCache();
         })();
         return { success: true, ...(await view()) };
@@ -484,7 +754,9 @@ export const tools = [
         let support = { points: state.supportPoints };
         if (state.supportPoints != null) {
           const today = localDateKey();
-          const spent = await supportSpent(timeline.startDate, today < timeline.endDate ? today : timeline.endDate);
+          const spent = timeline.startDate > today
+            ? { spentMins: 0, tempoMins: 0, localMins: 0, tempoError: '' }
+            : await supportSpent(timeline.startDate, today < timeline.endDate ? today : timeline.endDate);
           // One story point is one day's work.
           const budgetMins = Math.round(state.supportPoints * workday.minutes);
           support = { points: state.supportPoints, ...spent, budgetMins, remainingMins: budgetMins - spent.spentMins };
@@ -514,7 +786,7 @@ export const tools = [
     parameters: { type: 'object', properties: {}, required: [] },
     handler: async () => {
       try {
-        const keys = db.prepare('SELECT ticket_id FROM sprint_plan_tickets').all().map(row => row.ticket_id);
+        const keys = planned().map(ticket => ticket.key);
         if (!keys.length) return { success: true, pullRequests: {} };
         const found = await getPullRequestsForTickets(keys);
         const isOpen = pr => pr.state === 'open' || pr.state === 'draft';
@@ -530,6 +802,14 @@ export const tools = [
         // GitHub is optional: without it there is simply no link to offer.
         return { success: true, pullRequests: {} };
       }
+    }
+  },
+  {
+    name: 'sprint_plan_sprints',
+    description: 'The sprint running now on the configured board and the next one, with the user\'s unfinished tickets in the next one',
+    parameters: { type: 'object', properties: {}, required: [] },
+    handler: async () => {
+      try { return { success: true, ...(await sprintOutlook()) }; } catch (error) { return fail('read the sprints', error); }
     }
   },
   {

@@ -33,6 +33,11 @@
     "active": true,
     "createUpdaterArtifacts": true,
     "targets": "nsis",
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/installer-hooks.nsh"
+      }
+    },
     "copyright": "Copyright (c) 2026 Matthew Griffin",
     "shortDescription": "Tempo time logging helper app",
     "longDescription": "Logs working time and submits it to Tempo, with Jira, Outlook, OneNote and GitHub integrations.",

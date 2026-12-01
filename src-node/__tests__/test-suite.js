@@ -28,9 +28,8 @@ githubRetry.delays = [0, 0, 0];
 import { GraphClient, hasStoredGraphToken } from '../api/graph-client.js';
 import { fetchAllTempoPages } from '../tools/jira-tempo-worklogs.js';
 import { localDateKey } from '../utils/dates.js';
-import { summarisePlan } from '../tools/sprint-plan.js';
+import { summarisePlan, pickPlanSprints } from '../tools/sprint-plan.js';
 import { parseFilterId, statusGroup } from '../tools/support-tickets.js';
-import { parseSbomSource } from '../tools/sbom-tickets.js';
 import { ticketSupportKind, resolveActivityType } from '../tools/jira-tempo-activity.js';
 import { sprintTimeline, localSupportMinutes, expectedPoints } from '../tools/sprint-progress.js';
 import { makeHttpRequest, httpClient } from '../api/http-client.js';
@@ -3338,6 +3337,7 @@ async function runTests() {
     db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('jira_config', ?)")
       .run(JSON.stringify({ baseUrl: 'https://example.atlassian.net', email: 'me@example.com', apiToken: 'token' }));
     db.prepare("DELETE FROM settings WHERE key = 'sprint_plan_state'").run();
+    db.prepare("DELETE FROM settings WHERE key IN ('sprint_plan_dismissed', 'sprint_plan_dismissed_next')").run();
     db.prepare('DELETE FROM sprint_plan_tickets').run();
     const previous = httpClient.defaults.adapter;
     httpClient.defaults.adapter = async config => {
@@ -3581,48 +3581,40 @@ async function runTests() {
     }
   });
 
-  await testAsync('SBOM tickets run each link\'s own query, merge the products and can be pointed at another filter', async () => {
+  await testAsync('SBOM tickets list the unfinished tickets of one filter, which can be changed by number or link', async () => {
     const saved = db.prepare("SELECT value FROM settings WHERE key = 'sbom_tickets_settings'").get();
-    db.prepare("DELETE FROM settings WHERE key = 'sbom_tickets_settings'").run();
-    const issue = (key, assignee, created) => ({ key, fields: {
-      summary: `${key} summary`, status: { name: 'Urgent Backlog' }, priority: { name: 'Urgent' }, created,
+    // What an earlier version saved is ignored.
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('sbom_tickets_settings', ?)").run(JSON.stringify({ epr: '999' }));
+    const issue = (key, assignee, product) => ({ key, fields: {
+      summary: `${key} summary`, status: { name: 'Backlog' }, priority: { name: 'Urgent' }, customfield_10241: { value: product, child: { value: 'Module A' } },
       assignee: assignee ? { displayName: assignee, accountId: assignee === 'Me' ? 'acct-1' : 'acct-2' } : null
     } });
     const route = url => {
       if (url.pathname.endsWith('/myself')) return { accountId: 'acct-1', displayName: 'Me' };
       if (url.pathname.endsWith('/search/jql')) {
-        const jql = url.searchParams.get('jql');
-        if (jql.includes('"EPR Microservices"')) return { issues: [issue('ZZSBOM-2', 'Me', '2026-01-01T00:00:00.000+0000'), issue('ZZSBOM-3', null, '2026-03-01T00:00:00.000+0000')], isLast: true };
-        return { issues: [issue('ZZSBOM-1', 'Other Dev', '2026-02-01T00:00:00.000+0000'), issue('ZZSBOM-3', null, '2026-03-01T00:00:00.000+0000')], isLast: true };
+        // Two pages, to show every one is read.
+        return url.searchParams.get('nextPageToken')
+          ? { issues: [issue('ZZSBOM-2', null, 'EPR Microservices')], isLast: true }
+          : { issues: [issue('ZZSBOM-1', 'Me', 'EPR')], isLast: false, nextPageToken: 'next' };
       }
       return {};
     };
     try {
       await withJira(route, async urls => {
-        const link = 'https://example.atlassian.net/issues/?filter=81465&jql=labels%20%3D%20Vulnerability%20order%20by%20created%20asc';
-        assert.strictEqual(parseSbomSource(link).jql, 'labels = Vulnerability order by created asc', 'The query in a link beats its filter number');
-        assert.strictEqual(parseSbomSource('https://example.atlassian.net/issues/?filter=12').jql, 'filter = 12');
-        assert.strictEqual(parseSbomSource('12').jql, 'filter = 12');
-        assert.strictEqual(parseSbomSource('not a filter'), null);
-
         const result = await executeTool('sbom_tickets_list', { refresh: true });
         assert.strictEqual(result.success, true);
-        assert.deepStrictEqual(result.tickets.map(ticket => ticket.key), ['ZZSBOM-2', 'ZZSBOM-1', 'ZZSBOM-3'], 'Oldest first, each ticket once');
-        assert.deepStrictEqual(result.tickets.map(ticket => ticket.views), [['eprMicroservices'], ['epr'], ['epr', 'eprMicroservices']]);
-        assert.deepStrictEqual(result.tickets.map(ticket => ticket.isMine), [true, false, false]);
-        assert.ok(urls.some(url => decodeURIComponent(url).includes('"Product and Module" = EPR order by')), 'EPR searches with its default query');
-        assert.ok(result.views.every(view => view.link.startsWith('https://example.atlassian.net/issues/?filter=81465&jql=')));
-        assert.deepStrictEqual(result.problems, []);
+        assert.ok(urls.some(url => url.includes('filter = 81465 AND statusCategory != Done ORDER BY created ASC')), 'The default filter, without finished tickets');
+        assert.deepStrictEqual(result.tickets.map(ticket => [ticket.key, ticket.product, ticket.isMine]), [['ZZSBOM-1', 'EPR', true], ['ZZSBOM-2', 'EPR Microservices', false]]);
+        assert.strictEqual(result.truncated, false);
+        assert.strictEqual(result.settings.filterLink, 'https://example.atlassian.net/issues/?filter=81465');
 
-        const changed = await executeTool('sbom_tickets_settings', { view: 'epr', filter: '555' });
-        assert.deepStrictEqual([changed.views[0].value, changed.views[0].link], ['555', 'https://example.atlassian.net/issues/?filter=555']);
-        await executeTool('sbom_tickets_list', { refresh: true });
-        assert.ok(urls.some(url => url.includes('filter = 555')), 'The saved filter is the one searched');
+        const changed = await executeTool('sbom_tickets_settings', { filter: 'https://example.atlassian.net/issues/?filter=555&jql=project%20%3D%20X' });
+        assert.strictEqual(changed.settings.filterId, '555', 'Only the filter number is kept from a link');
+        await executeTool('sbom_tickets_list', {});
+        assert.ok(urls.some(url => url.includes('filter = 555 AND statusCategory != Done')), 'The saved filter is the one searched');
 
-        assert.strictEqual((await executeTool('sbom_tickets_settings', { view: 'epr', filter: 'not a filter' })).success, false);
-        assert.strictEqual((await executeTool('sbom_tickets_settings', { view: 'other', filter: '1' })).success, false);
-        const reset = await executeTool('sbom_tickets_settings', { view: 'epr', filter: '' });
-        assert.ok(reset.views[0].value.includes('filter=81465&jql='), 'Clearing it returns to the default link');
+        assert.strictEqual((await executeTool('sbom_tickets_settings', { filter: 'not a filter' })).success, false);
+        assert.strictEqual((await executeTool('sbom_tickets_settings', { filter: '' })).settings.filterId, '81465', 'Clearing it returns to the default filter');
       });
     } finally {
       if (saved) db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('sbom_tickets_settings', ?)").run(saved.value);
@@ -3758,8 +3750,142 @@ async function runTests() {
       assert.deepStrictEqual([refreshed.summary.doneCount, refreshed.summary.todoCount], [1, 1], 'Tickets are counted as well as points');
 
       const finished = await executeTool('sprint_plan_finish', {});
-      assert.strictEqual(finished.state.phase, 'planning');
+      assert.strictEqual(finished.state.phase, 'active', 'The next sprint starts at once');
       assert.deepStrictEqual(finished.tickets.map(ticket => ticket.key), ['ZZPLAN-2']);
+    });
+  });
+
+  await testAsync('the next sprint is planned beside the running one, and finishing moves straight on to it', async () => {
+    const live = [jiraIssue('ZZPLAN-1', 3), jiraIssue('ZZPLAN-2', 5), jiraIssue('ZZPLAN-3', 2)];
+    await withJira(jira(live), async () => {
+      assert.strictEqual((await executeTool('sprint_plan_finish', {})).success, false, 'Nothing to finish before a sprint runs');
+      await executeTool('sprint_plan_settings', { capacity: 10 });
+      for (const key of ['ZZPLAN-1', 'ZZPLAN-2']) await executeTool('sprint_plan_add', { ticket_id: key });
+      const started = await executeTool('sprint_plan_start', {});
+      assert.deepStrictEqual(started.next.tickets.map(ticket => [ticket.key, ticket.carried]), [['ZZPLAN-1', true], ['ZZPLAN-2', true]], 'Unfinished work carries over');
+
+      const planning = await executeTool('sprint_plan_add', { ticket_id: 'ZZPLAN-3', plan: 'next' });
+      assert.deepStrictEqual(planning.tickets.map(ticket => ticket.key), ['ZZPLAN-1', 'ZZPLAN-2'], 'The running sprint is untouched');
+      assert.deepStrictEqual(planning.next.tickets.map(ticket => [ticket.key, ticket.carried]), [['ZZPLAN-1', true], ['ZZPLAN-2', true], ['ZZPLAN-3', false]]);
+      assert.deepStrictEqual([planning.summary.planned, planning.next.summary.planned, planning.next.summary.capacity], [8, 10, 10], 'Same points available until changed');
+
+      const dropped = await executeTool('sprint_plan_remove', { ticket_id: 'ZZPLAN-2', plan: 'next' });
+      assert.deepStrictEqual([dropped.tickets.length, dropped.next.tickets.map(ticket => ticket.key)], [2, ['ZZPLAN-1', 'ZZPLAN-3']], 'Not carrying it over leaves it in this sprint');
+      const settings = await executeTool('sprint_plan_settings', { capacity: 6, supportPoints: 2, plan: 'next' });
+      assert.deepStrictEqual([settings.state.capacity, settings.next.summary.capacity, settings.state.supportPoints], [10, 6, null]);
+
+      live[0] = jiraIssue('ZZPLAN-1', 3, 'done', 'Done');
+      const finished = await executeTool('sprint_plan_finish', {});
+      assert.strictEqual(finished.state.phase, 'active');
+      assert.deepStrictEqual(finished.tickets.map(ticket => ticket.key), ['ZZPLAN-3'], 'Done work and the one not carried over leave');
+      assert.deepStrictEqual([finished.state.capacity, finished.state.supportPoints, finished.state.nextCapacity], [6, 2, null]);
+      assert.deepStrictEqual(finished.next.tickets.map(ticket => ticket.key), ['ZZPLAN-3']);
+    });
+  });
+
+  await testAsync('a sprint finished a day early stays on the next one although Jira still runs the old one', async () => {
+    const base = jira([]);
+    const sprint = (id, name, state, start, end) => ({ id, name, state, startDate: `${start}T09:00:00.000Z`, endDate: `${end}T17:00:00.000Z` });
+    const route = url => {
+      if (url.pathname.endsWith('/sprint')) {
+        return { isLast: true, values: [sprint(5, 'ZZ SP5', 'active', '2026-11-19', '2026-12-02'),
+          sprint(6, 'ZZ SP6', 'future', '2099-01-01', '2099-01-14'), sprint(7, 'ZZ SP7', 'future', '2099-01-15', '2099-01-28')] };
+      }
+      if (url.pathname.endsWith('/search/jql')) {
+        const jql = url.searchParams.get('jql') || '';
+        const id = /^sprint in \((\d+)\)/.exec(jql)?.[1];
+        if (id) return { issues: [jiraIssue(`ZZPLAN-${id}`, 1)], isLast: true };
+        return { issues: [...jql.matchAll(/ZZPLAN-\d+/g)].map(match => jiraIssue(match[0], 1)), isLast: true };
+      }
+      return base(url);
+    };
+    await withJira(route, async () => {
+      await executeTool('sprint_plan_settings', { board: '166' });
+      // A sprint running on SP5, as one started before the sprint was remembered would be.
+      const state = JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'sprint_plan_state'").get().value);
+      db.prepare("UPDATE settings SET value = ? WHERE key = 'sprint_plan_state'").run(JSON.stringify({ ...state, phase: 'active', startedAt: '2026-11-19T09:00:00.000Z' }));
+
+      const running = await executeTool('sprint_plan_refresh', {});
+      assert.deepStrictEqual([running.autoAdded.added, running.autoAdded.next.added], [['ZZPLAN-5'], ['ZZPLAN-6']]);
+      assert.deepStrictEqual(running.tickets.map(ticket => ticket.key), ['ZZPLAN-5']);
+      assert.deepStrictEqual(running.next.tickets.map(ticket => ticket.key), ['ZZPLAN-5', 'ZZPLAN-6']);
+      await executeTool('sprint_plan_remove', { ticket_id: 'ZZPLAN-5', plan: 'next' });
+
+      const finished = await executeTool('sprint_plan_finish', {});
+      assert.strictEqual(finished.state.sprint.name, 'ZZ SP6');
+      assert.deepStrictEqual([finished.state.startedAt.slice(0, 10), finished.state.endsOn], ['2099-01-01', '2099-01-14'], 'Jira\'s own dates');
+      assert.deepStrictEqual(finished.tickets.map(ticket => ticket.key), ['ZZPLAN-6']);
+
+      const after = await executeTool('sprint_plan_refresh', {});
+      assert.deepStrictEqual(after.tickets.map(ticket => ticket.key), ['ZZPLAN-6'], 'The old sprint\'s tickets don\'t come back');
+      assert.deepStrictEqual(after.autoAdded.next.added, ['ZZPLAN-7']);
+      const outlook = await executeTool('sprint_plan_sprints', {});
+      assert.deepStrictEqual([outlook.current.map(found => found.name), outlook.next.map(found => found.name)], [['ZZ SP6'], ['ZZ SP7']]);
+    });
+  });
+
+  test('the sprint planned for is the next one, and a running plan follows the running sprints', () => {
+    const sprint = (id, state, startDate) => ({ id, state, startDate });
+    const sprints = [sprint(1, 'active', '2026-11-19T09:00:00.000Z'), sprint(2, 'future', '2026-12-17T09:00:00.000Z'),
+      sprint(3, 'future', '2026-12-03T09:00:00.000Z'), sprint(4, 'future', '2026-12-03T10:00:00.000Z'), sprint(5, 'future', undefined)];
+    const ids = (phase, now, list = sprints) => pickPlanSprints(list, phase, new Date(now)).map(found => found.id);
+    assert.deepStrictEqual(ids('planning', '2026-12-01T12:00:00Z'), [3, 4], 'Both teams\' sprints that start next; undated holding sprints never');
+    assert.deepStrictEqual(ids('active', '2026-12-01T12:00:00Z'), [1]);
+    const justStarted = [sprint(3, 'active', '2026-12-03T09:00:00.000Z'), sprint(2, 'future', '2026-12-17T09:00:00.000Z')];
+    assert.deepStrictEqual(ids('planning', '2026-12-04T12:00:00Z', justStarted), [3], 'One Jira started a day ago is still being planned');
+    assert.deepStrictEqual(ids('planning', '2026-12-10T12:00:00Z', justStarted), [2]);
+    assert.deepStrictEqual(ids('planning', '2026-12-01T12:00:00Z', [sprint(5, 'future', undefined)]), []);
+  });
+
+  await testAsync('refreshing adds the tickets assigned to the user in the next sprint, and removed ones stay removed', async () => {
+    const live = [jiraIssue('ZZPLAN-1', 3), jiraIssue('ZZPLAN-2', 5)];
+    const base = jira(live);
+    const route = url => {
+      if (url.pathname.endsWith('/myself')) return { accountId: 'acct-1', displayName: 'Me' };
+      if (url.pathname.endsWith('/sprint')) return { isLast: true, values: [{ id: 77, name: 'ZZ SP6', state: 'future', startDate: '2099-01-01T09:00:00.000Z' }] };
+      return base(url);
+    };
+    await withJira(route, async urls => {
+      const noBoard = await executeTool('sprint_plan_refresh', {});
+      assert.deepStrictEqual([noBoard.tickets.length, noBoard.autoAdded.added], [0, []], 'Without a board nothing is added');
+
+      await executeTool('sprint_plan_settings', { board: '166' });
+      const first = await executeTool('sprint_plan_refresh', {});
+      assert.deepStrictEqual(first.autoAdded, { added: ['ZZPLAN-1', 'ZZPLAN-2'], sprints: ['ZZ SP6'], next: { added: [], sprints: [] } });
+      assert.strictEqual(first.autoAddError, '');
+      assert.ok(urls.some(url => url.includes('sprint in (77) AND assignee = "acct-1" AND statusCategory != Done')), 'Only the user\'s own, in that sprint');
+
+      await executeTool('sprint_plan_remove', { ticket_id: 'zzplan-2' });
+      const again = await executeTool('sprint_plan_refresh', {});
+      assert.deepStrictEqual([again.tickets.map(ticket => ticket.key), again.autoAdded.added], [['ZZPLAN-1'], []]);
+
+      await executeTool('sprint_plan_add', { ticket_id: 'ZZPLAN-2' });
+      db.prepare("DELETE FROM sprint_plan_tickets WHERE ticket_id = 'ZZPLAN-2'").run();
+      assert.deepStrictEqual((await executeTool('sprint_plan_refresh', {})).autoAdded.added, ['ZZPLAN-2'], 'Adding it by hand forgets the removal');
+    });
+  });
+
+  await testAsync('the board shows the current and next sprint, keeping a team\'s own where two share it', async () => {
+    const base = jira([jiraIssue('ZZPLAN-1', 3)]);
+    const sprint = (id, name, state, start) => ({ id, name, state, startDate: `${start}T09:00:00.000Z`, endDate: '2099-01-14T09:00:00.000Z' });
+    const route = url => {
+      if (url.pathname.endsWith('/sprint')) {
+        return { isLast: true, values: [sprint(1, 'OTHER SP5', 'active', '2026-11-19'), sprint(2, 'MINE SP5', 'active', '2026-11-19'),
+          sprint(3, 'MINE SP6', 'future', '2099-01-01'), sprint(4, 'MINE SP7', 'future', '2099-01-15')] };
+      }
+      // The other team's sprint holds none of the user's tickets.
+      if (url.pathname.endsWith('/search/jql') && url.searchParams.get('jql').startsWith('sprint in (1)')) return { issues: [], isLast: true };
+      if (url.pathname.endsWith('/search/jql')) return { issues: [jiraIssue('ZZPLAN-1', 3)], isLast: true };
+      return base(url);
+    };
+    await withJira(route, async () => {
+      assert.deepStrictEqual(await executeTool('sprint_plan_sprints', {}), { success: true, current: [], next: [], nextTickets: [] }, 'Nothing without a board');
+      await executeTool('sprint_plan_settings', { board: '166' });
+      const outlook = await executeTool('sprint_plan_sprints', {});
+      assert.deepStrictEqual(outlook.current, [{ name: 'MINE SP5', startDate: '2026-11-19', endDate: '2099-01-14' }]);
+      assert.deepStrictEqual(outlook.next.map(found => found.name), ['MINE SP6']);
+      assert.deepStrictEqual(outlook.nextTickets.map(ticket => [ticket.key, ticket.points, ticket.url]), [['ZZPLAN-1', 3, 'https://example.atlassian.net/browse/ZZPLAN-1']]);
+      assert.strictEqual((await executeTool('sprint_plan_get', {})).tickets.length, 0, 'Looking changes nothing in the plan');
     });
   });
 
