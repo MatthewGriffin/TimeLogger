@@ -4,6 +4,15 @@ What's new in each version, written for the people using the app. These notes
 appear in the update popup and on the GitHub release, so keep them in plain
 language. A version with nothing to notice can say "No visible changes."
 
+## 0.9.6-beta.2
+
+- Sprint Planning: while a sprint runs, Plan next sprint and Finish sprint are now separate. You can plan the next sprint a day or more early without affecting the one running, and unfinished tickets show as Carrying over. Remove one from the next plan to stop it carrying over. The next sprint can have its own points available and support points.
+- Sprint Planning: Finish sprint now moves straight on to the next sprint with its planned tickets. If you finish early, it stays on the new sprint even while Jira still shows the old one as running.
+- Sprint Planning: the page shows your current and next sprint from your Jira board, and adds the unfinished tickets assigned to you in them. Tickets you remove stay removed. This needs your sprint board set on the page. If you haven't started a sprint here yet, your plan counts as the next sprint.
+- Sprint Planning: the search box and its results clear after you add a ticket.
+- SBOM Tickets: there's now one Jira filter, with options for product, module, status and priority, and a search box. EPR and EPR Microservices are selected to begin with. Only unfinished tickets are listed. Only the number is kept from a pasted filter link. The first load can take several seconds.
+- The Start menu and desktop shortcuts, and Windows' list of installed apps, now say Workbench. The install folder and your saved data haven't changed.
+
 ## 0.9.6-beta.1
 
 - New SBOM Tickets page. It lists the open vulnerability tickets for EPR and EPR Microservices, with All, EPR and EPR Microservices views and a Show just mine switch that is on by default. Each ticket shows the reporter, assignee, priority, product, module and status, and opens in Jira.

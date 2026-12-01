@@ -12,7 +12,12 @@ export interface PlanTicket {
   points: number | null
   pointsManual: boolean
   noteCount: number
+  /** In the next sprint's plan only: unfinished work coming over from the running sprint. */
+  carried: boolean
 }
+
+/** Which plan a change is for: the running (or first) one, or the next sprint's. */
+export type PlanName = 'current' | 'next'
 
 export interface PlanPullRequest {
   url: string
@@ -48,6 +53,9 @@ export interface PlanState {
   supportPoints: number | null
   /** Last day of the sprint, or empty for two weeks from the start. */
   endsOn: string
+  /** The next sprint's points, or null while they are the same as now. */
+  nextCapacity: number | null
+  nextSupportPoints: number | null
 }
 
 export interface SprintProgress {
@@ -129,6 +137,27 @@ export interface SearchResult {
   planned: boolean
 }
 
+export interface BoardSprint {
+  name: string
+  startDate: string
+  endDate: string
+}
+
+export interface NextSprintTicket {
+  key: string
+  summary: string
+  status: string
+  points: number | null
+  url: string
+}
+
+export interface SprintOutlook {
+  current: BoardSprint[]
+  next: BoardSprint[]
+  /** The user's unfinished tickets in the next sprint. */
+  nextTickets: NextSprintTicket[]
+}
+
 export interface PlanNote {
   id: number
   note: string
@@ -185,7 +214,8 @@ const toTicket = (raw: unknown): PlanTicket => {
     statusCategory: asString(row.statusCategory),
     points: toNumber(row.points),
     pointsManual: Boolean(row.pointsManual),
-    noteCount: Number(row.noteCount) || 0
+    noteCount: Number(row.noteCount) || 0,
+    carried: Boolean(row.carried)
   }
 }
 
@@ -201,10 +231,14 @@ const localDate = () => new Date().toLocaleDateString('en-CA')
  * to patch its own copy and cannot drift from what is saved.
  */
 export function useSprintPlan() {
-  const state = ref<PlanState>({ phase: 'planning', capacity: null, boardId: '', boardUrl: '', startedAt: null, supportPoints: null, endsOn: '' })
+  const state = ref<PlanState>({ phase: 'planning', capacity: null, boardId: '', boardUrl: '', startedAt: null, supportPoints: null, endsOn: '', nextCapacity: null, nextSupportPoints: null })
   const progress = ref<SprintProgress | null>(null)
   const tickets = ref<PlanTicket[]>([])
   const summary = ref<PlanSummary>(emptySummary())
+  const nextTickets = ref<PlanTicket[]>([])
+  const nextSummary = ref<PlanSummary>(emptySummary())
+  // The plan the search results are marked against.
+  let searchPlan: PlanName = 'current'
   const loading = ref(false)
   const busy = ref(false)
   const error = ref('')
@@ -214,9 +248,24 @@ export function useSprintPlan() {
   const boardColumns = ref<BoardColumn[]>([])
   const refreshing = ref(false)
   const refreshedAt = ref<Date | null>(null)
+  /** What the last refresh added of the user's own tickets, or why it couldn't. */
+  const autoAddNotice = ref('')
+  const autoAddError = ref('')
 
   const apply = (value: unknown) => {
     const data = asRecord(value)
+    if (data.autoAdded) {
+      const current = asRecord(data.autoAdded)
+      const messages = [current, asRecord(current.next)].flatMap(found => {
+        const keys = asList<unknown>(found.added).map(key => asString(key))
+        if (!keys.length) return []
+        const sprints = asList<unknown>(found.sprints).map(name => asString(name)).join(', ')
+        return [`Added ${keys.length} ticket${keys.length === 1 ? '' : 's'} assigned to you in ${sprints}: ${keys.join(', ')}.`]
+      })
+      // A later refresh that adds nothing leaves the last message up.
+      if (messages.length) autoAddNotice.value = messages.join(' ')
+      autoAddError.value = asString(data.autoAddError)
+    }
     const raw = asRecord(data.state)
     state.value = {
       phase: raw.phase === 'active' ? 'active' : 'planning',
@@ -225,12 +274,17 @@ export function useSprintPlan() {
       boardUrl: asString(raw.boardUrl),
       startedAt: raw.startedAt ? asString(raw.startedAt) : null,
       supportPoints: toNumber(raw.supportPoints),
-      endsOn: asString(raw.endsOn)
+      endsOn: asString(raw.endsOn),
+      nextCapacity: toNumber(raw.nextCapacity),
+      nextSupportPoints: toNumber(raw.nextSupportPoints)
     }
     tickets.value = asList(data.tickets).map(toTicket)
     summary.value = { ...emptySummary(), ...asRecord(data.summary) } as PlanSummary
+    const upcoming = asRecord(data.next)
+    nextTickets.value = asList<unknown>(upcoming.tickets).map(toTicket)
+    nextSummary.value = { ...emptySummary(), ...asRecord(upcoming.summary) } as PlanSummary
     // Results already added to the plan should say so.
-    const inPlan = new Set(tickets.value.map(ticket => ticket.key.toLowerCase()))
+    const inPlan = new Set((searchPlan === 'next' ? nextTickets : tickets).value.map(ticket => ticket.key.toLowerCase()))
     results.value = results.value.map(result => ({ ...result, planned: inPlan.has(result.key.toLowerCase()) }))
   }
 
@@ -254,11 +308,12 @@ export function useSprintPlan() {
     try { await run('sprint_plan_get') } finally { loading.value = false }
   }
 
-  const search = async (query: string) => {
+  const search = async (query: string, plan: PlanName = 'current') => {
+    searchPlan = plan
     searching.value = true
     error.value = ''
     try {
-      const response = await executeApi('sprint_plan_search', { query })
+      const response = await executeApi('sprint_plan_search', { query, plan })
       results.value = asList(response, 'issues').map(raw => {
         const row = asRecord(raw)
         return {
@@ -275,12 +330,17 @@ export function useSprintPlan() {
     }
   }
 
-  const add = (key: string) => run('sprint_plan_add', { ticket_id: key })
-  const remove = (key: string) => run('sprint_plan_remove', { ticket_id: key })
+  const clearSearch = () => {
+    results.value = []
+    searched.value = false
+  }
+
+  const add = (key: string, plan: PlanName = 'current') => run('sprint_plan_add', { ticket_id: key, plan })
+  const remove = (key: string, plan: PlanName = 'current') => run('sprint_plan_remove', { ticket_id: key, plan })
   const setPoints = (key: string, points: number | null) => run('sprint_plan_set_points', { ticket_id: key, points })
-  const setCapacity = (capacity: number | null) => run('sprint_plan_settings', { capacity })
+  const setCapacity = (capacity: number | null, plan: PlanName = 'current') => run('sprint_plan_settings', { capacity, plan })
   const setBoard = (board: string) => run('sprint_plan_settings', { board })
-  const setSupport = (supportPoints: number | null) => run('sprint_plan_settings', { supportPoints })
+  const setSupport = (supportPoints: number | null, plan: PlanName = 'current') => run('sprint_plan_settings', { supportPoints, plan })
   const setEndsOn = (endsOn: string | null) => run('sprint_plan_settings', { endsOn })
   // The pull request behind each ticket, where GitHub is connected and one names it.
   const pullRequests = ref<Record<string, PlanPullRequest>>({})
@@ -302,6 +362,27 @@ export function useSprintPlan() {
     try { await invoke('open_external_url', { url }) } catch (err) { error.value = err instanceof Error ? err.message : String(err) }
   }
   const loadProgress = async () => { progress.value = state.value.phase === 'active' ? await loadSprintProgress() : null }
+  // The sprint running now and the next one, read from the board. Null when they can't be.
+  const outlook = ref<SprintOutlook | null>(null)
+  const loadSprints = async () => {
+    try {
+      const data = asRecord(await executeApi('sprint_plan_sprints'))
+      const toSprint = (raw: unknown): BoardSprint => {
+        const row = asRecord(raw)
+        return { name: asString(row.name), startDate: asString(row.startDate), endDate: asString(row.endDate) }
+      }
+      outlook.value = {
+        current: asList<unknown>(data, 'current').map(toSprint),
+        next: asList<unknown>(data, 'next').map(toSprint),
+        nextTickets: asList<unknown>(data, 'nextTickets').map(raw => {
+          const row = asRecord(raw)
+          return { key: asString(row.key), summary: asString(row.summary), status: asString(row.status), points: toNumber(row.points), url: asString(row.url) }
+        })
+      }
+    } catch {
+      outlook.value = null
+    }
+  }
   /**
    * Re-read every planned ticket from Jira, since status, points and titles
    * change while planning. `quiet` is for the automatic refresh on opening the
@@ -314,13 +395,19 @@ export function useSprintPlan() {
       const ok = await run('sprint_plan_refresh')
       if (ok) refreshedAt.value = new Date()
       else if (quiet) error.value = before
+      // Not waited for: the plan is usable without knowing the sprints.
+      void loadSprints()
       return ok
     } finally {
       refreshing.value = false
     }
   }
   const start = () => run('sprint_plan_start')
-  const finish = () => run('sprint_plan_finish')
+  const finish = async () => {
+    const ok = await run('sprint_plan_finish')
+    if (ok) autoAddNotice.value = ''
+    return ok
+  }
 
   /** Opens the user's own view of the board in the browser. */
   const openBoard = async () => {
@@ -369,7 +456,7 @@ export function useSprintPlan() {
   const columns = computed(() => groupIntoColumns(tickets.value, boardColumns.value))
 
   return {
-    state, progress, pullRequests, tickets, summary, loading, busy, error, results, searching, searched, columns, refreshing, refreshedAt,
+    state, progress, pullRequests, tickets, summary, nextTickets, nextSummary, loading, busy, error, results, searching, searched, columns, refreshing, refreshedAt, autoAddNotice, autoAddError, clearSearch, outlook,
     load, loadBoardColumns, loadProgress, loadPullRequests, openPullRequest, search, add, remove, setPoints, setCapacity, setBoard, setSupport, setEndsOn, refresh, start, finish, openBoard, loadNotes, addNote
   }
 }

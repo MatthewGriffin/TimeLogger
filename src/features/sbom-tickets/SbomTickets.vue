@@ -3,49 +3,80 @@
     <div class="page-header">
       <div>
         <h1>SBOM Tickets</h1>
-        <p class="page-sub">Vulnerability tickets for EPR and EPR Microservices, from your Jira links. Select one to open it in Jira.</p>
+        <p class="page-sub">The unfinished vulnerability tickets in your Jira filter. Select one to open it in Jira.</p>
       </div>
       <div class="header-actions">
-        <button v-for="view in shownLinks" :key="view.id" class="btn" type="button" @click="open(view.link)">Open {{ view.label }} in Jira ↗</button>
+        <button v-if="jiraLink" class="btn" type="button" title="These products' unfinished tickets in Jira" @click="open(jiraLink)">Open in Jira ↗</button>
         <button class="btn" type="button" :disabled="loading" @click="load(true)">{{ loading ? 'Refreshing…' : '↻ Refresh' }}</button>
       </div>
     </div>
 
     <div class="page-body ticket-body">
       <div v-if="error" class="notice error" role="alert">{{ error }}</div>
-      <div v-for="warning in warnings" :key="warning" class="notice error" role="alert">{{ warning }}</div>
+      <div v-if="truncated" class="notice error" role="alert">The filter has more tickets than can be shown, so only the oldest 3,000 are listed.</div>
 
       <section class="card controls" aria-label="SBOM ticket filters">
-        <div class="views" role="group" aria-label="Product">
+        <label class="filter">
+          <span>Jira filter (number or link)</span>
+          <input v-model="filterText" type="text" placeholder="e.g. 81465 or https://your-site.atlassian.net/issues/?filter=81465" @change="saveFilter">
+        </label>
+
+        <div class="products" role="group" aria-label="Products">
+          <span class="products-label">Products</span>
+          <button class="btn chip" type="button" :aria-pressed="!filters.products.length" @click="allProducts">All</button>
           <button
-            v-for="option in options"
-            :key="option.id"
-            class="btn view"
+            v-for="product in productOptions"
+            :key="product.name"
+            class="btn chip"
             type="button"
-            :aria-pressed="selected === option.id"
-            @click="selectView(option.id)"
+            :aria-pressed="filters.products.includes(product.name)"
+            @click="toggleProduct(product.name)"
           >
-            {{ option.label }} <span class="view-count">{{ countFor(option.id) }}</span>
+            {{ product.name }} <span class="chip-count">{{ product.count }}</span>
           </button>
         </div>
-        <label class="mine">
-          <input type="checkbox" :checked="mineOnly" @change="setMineOnly(($event.target as HTMLInputElement).checked)">
-          <span>Show just mine</span>
+
+        <label class="search">
+          <span>Search</span>
+          <input v-model="filters.search" type="text" placeholder="Ticket number, summary, module or person">
         </label>
-        <span class="muted count" role="status">
-          {{ visible.length }} shown · {{ inView.length }} in the {{ selected === ALL_VIEWS ? 'filters' : 'filter' }} · {{ mineCount }} assigned to you<template v-if="refreshedLabel"> · {{ refreshedLabel }}</template>
-        </span>
-        <div class="filters">
-          <label v-for="view in views" :key="view.id" class="filter">
-            <span>{{ view.label }} Jira filter (number or link, empty for the default)</span>
-            <input v-model="filterText[view.id]" type="text" @change="saveFilter(view.id)">
+        <label>
+          <span>Module</span>
+          <select v-model="filters.module">
+            <option value="">Any module</option>
+            <option v-for="module in moduleOptions" :key="module" :value="module">{{ module }}</option>
+          </select>
+        </label>
+        <label>
+          <span>Status</span>
+          <select v-model="filters.status">
+            <option value="">Any status</option>
+            <option v-for="status in statusOptions" :key="status" :value="status">{{ status }}</option>
+          </select>
+        </label>
+        <label>
+          <span>Priority</span>
+          <select v-model="filters.priority">
+            <option value="">Any priority</option>
+            <option v-for="priority in priorityOptions" :key="priority" :value="priority">{{ priority }}</option>
+          </select>
+        </label>
+
+        <div class="summary-row">
+          <label class="mine">
+            <input v-model="filters.mineOnly" type="checkbox">
+            <span>Show just mine</span>
           </label>
+          <span class="muted count" role="status">
+            {{ visible.length }} shown · {{ tickets.length }} in the filter<template v-if="refreshedLabel"> · {{ refreshedLabel }}</template>
+          </span>
+          <button v-if="narrowed" class="btn" type="button" @click="clearNarrowing">Clear search and options</button>
         </div>
       </section>
 
       <p v-if="loading && !tickets.length" class="empty">Loading SBOM tickets…</p>
       <p v-else-if="!visible.length && !error" class="empty">
-        {{ mineOnly && inView.length ? 'None of these SBOM tickets are assigned to you. Turn off Show just mine to see all of them.' : 'No SBOM tickets found.' }}
+        {{ hiddenByMine ? `None of these are assigned to you. Turn off Show just mine to see ${hiddenByMine === 1 ? 'the 1 that matches' : `all ${hiddenByMine} that match`}.` : 'No SBOM tickets match.' }}
       </p>
 
       <ul v-else class="tickets" aria-label="SBOM tickets">
@@ -58,27 +89,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import TicketCard from '@/features/support-tickets/TicketCard.vue'
-import { ALL_VIEWS, useSbomTickets } from './useSbomTickets'
+import { useSbomTickets } from './useSbomTickets'
 
-const { visible, inView, tickets, views, selected, mineOnly, mineCount, countFor, loading, error, warnings, fetchedAt, load, loadSettings, selectView, setFilter, setMineOnly, open } = useSbomTickets()
+const {
+  tickets, visible, settings, filters, productOptions, moduleOptions, statusOptions, priorityOptions, hiddenByMine,
+  narrowed, clearNarrowing, toggleProduct, allProducts, jiraLink, loading, error, truncated, fetchedAt,
+  load, loadSettings, setFilter, open
+} = useSbomTickets()
 
-const options = computed(() => [{ id: ALL_VIEWS, label: 'All' }, ...views.value])
-// One "Open in Jira" per product being shown, since each has its own link.
-const shownLinks = computed(() => views.value.filter(view => view.link && (selected.value === ALL_VIEWS || selected.value === view.id)))
-
-const filterText = reactive<Record<string, string>>({})
-// Only a saved value that changed is copied in, so a refresh doesn't undo typing.
-watch(() => views.value.map(view => [view.id, view.value]), (next, previous) => {
-  for (const [id, value] of next) {
-    if (previous?.find(entry => entry[0] === id)?.[1] !== value) filterText[id] = value
-  }
-}, { immediate: true })
-const saveFilter = async (id: string) => {
-  const saved = await setFilter(id, (filterText[id] || '').trim())
-  // Clearing the box brings back the default link, even if it was already in use.
-  if (saved) filterText[id] = views.value.find(view => view.id === id)?.value || ''
+const filterText = ref('')
+watch(() => settings.value.filterId, value => { filterText.value = value }, { immediate: true })
+const saveFilter = async () => {
+  // A pasted link is shown back as the number, which is all that's kept of it.
+  if (await setFilter(filterText.value.trim())) filterText.value = settings.value.filterId
 }
 
 const refreshedLabel = computed(() => fetchedAt.value ? `updated ${fetchedAt.value.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : '')
@@ -96,9 +121,13 @@ onUnmounted(() => clearInterval(timer))
 
 <style scoped src="../support-tickets/ticket-page.css"></style>
 <style scoped>
-.views { display: flex; flex-wrap: wrap; gap: .4rem; }
-.view[aria-pressed="true"] { border-color: var(--color-accent); background: var(--color-accent-muted); color: var(--color-accent); }
-.view-count { margin-left: .25rem; font-size: .8rem; color: var(--color-text-muted); }
-.filters { flex-basis: 100%; display: flex; flex-direction: column; gap: .75rem; }
-.filters .filter { flex: none; }
+.controls .filter { flex: 1 1 100%; }
+.products { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.products-label { color: var(--color-text-muted); font-size: .9rem; margin-right: .25rem; }
+.chip { padding: .3rem .7rem; font-size: .85rem; border-radius: 999px; }
+.chip[aria-pressed="true"] { border-color: var(--color-accent); background: var(--color-accent-muted); color: var(--color-accent); }
+.chip-count { margin-left: .2rem; font-size: .75rem; color: var(--color-text-muted); }
+.search { flex: 1 1 18rem; }
+select { padding: .55rem .7rem; max-width: 18rem; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); font: inherit; }
+.summary-row { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.5rem; }
 </style>

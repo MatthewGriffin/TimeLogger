@@ -92,7 +92,7 @@ function optionParts(raw) {
 }
 
 /** Every ticket a query matches, up to the cap, saying whether there were more. */
-export async function searchTickets(credentials, jql, fieldIds) {
+export async function searchTickets(credentials, jql, fieldIds, cap = MAX_TICKETS) {
   const fields = ['summary', 'status', 'reporter', 'assignee', 'priority', 'created', 'updated', fieldIds.supportRank, fieldIds.productModule].join(',');
   const issues = [];
   let token = '';
@@ -102,8 +102,8 @@ export async function searchTickets(credentials, jql, fieldIds) {
     const response = await makeHttpRequest(url, { method: 'GET', headers: jiraHeaders(credentials) });
     issues.push(...(response.data?.issues || []));
     token = response.data?.isLast === false ? String(response.data?.nextPageToken || '') : '';
-  } while (token && issues.length < MAX_TICKETS);
-  return { issues: issues.slice(0, MAX_TICKETS), truncated: Boolean(token) || issues.length > MAX_TICKETS };
+  } while (token && issues.length < cap);
+  return { issues: issues.slice(0, cap), truncated: Boolean(token) || issues.length > cap };
 }
 
 export function shapeTicket(issue, fieldIds, credentials, myAccountId) {

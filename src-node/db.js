@@ -154,6 +154,12 @@ if (!submissionHistoryColumns.includes('failed_count')) db.exec('ALTER TABLE sub
 
 // The status id maps a ticket onto the Jira board column that holds its status.
 if (!columns('sprint_plan_tickets').includes('status_id')) db.exec('ALTER TABLE sprint_plan_tickets ADD COLUMN status_id TEXT');
+// The next sprint can be planned while one runs, and a ticket can be in both:
+// in_next marks one chosen for it, skip_carry an unfinished one not to take over.
+const sprintPlanColumns = columns('sprint_plan_tickets');
+if (!sprintPlanColumns.includes('in_current')) db.exec('ALTER TABLE sprint_plan_tickets ADD COLUMN in_current INTEGER NOT NULL DEFAULT 1');
+if (!sprintPlanColumns.includes('in_next')) db.exec('ALTER TABLE sprint_plan_tickets ADD COLUMN in_next INTEGER NOT NULL DEFAULT 0');
+if (!sprintPlanColumns.includes('skip_carry')) db.exec('ALTER TABLE sprint_plan_tickets ADD COLUMN skip_carry INTEGER NOT NULL DEFAULT 0');
 
 const calendarConflictColumns = columns('calendar_conflict_choices');
 // Overrides let a resolution say "left this one early" instead of only an
