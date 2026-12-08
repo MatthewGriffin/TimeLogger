@@ -19,28 +19,28 @@
     "test:e2e:report": "playwright show-report"
   },
   "dependencies": {
-    "@tanstack/vue-query": "^5.107.1",
-    "@tauri-apps/plugin-dialog": "^2.8.4",
-    "@tauri-apps/plugin-http": "^2.9.0",
+    "@tanstack/vue-query": "^5.108.4",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-http": "^2.10.0",
     "@tauri-apps/plugin-process": "^2.4.0",
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "lucide-vue-next": "^1.0.0",
     "pinia": "^4.1.0",
-    "vue": "^3.5.45",
-    "vue-router": "^5.5.1",
-    "vuetify": "^4.3.3",
+    "vue": "^3.5.47",
+    "vue-router": "^5.6.1",
+    "vuetify": "^4.3.6",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.1",
+    "@playwright/test": "^1.65.2",
     "@tauri-apps/api": "^2.11.1",
-    "@tauri-apps/cli": "^2.12.4",
-    "@types/node": "^26.6.6",
-    "@vitejs/plugin-vue": "^6.0.11",
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/node": "^26.6.11",
+    "@vitejs/plugin-vue": "^6.1.1",
     "@vue/tsconfig": "^0.9.1",
     "typescript": "~6.0.3",
-    "vite": "^8.3.8",
-    "vue-tsc": "^3.3.14"
+    "vite": "^8.4.1",
+    "vue-tsc": "^3.4.0"
   },
   "overrides": {
     "follow-redirects": "^1.16.2",
